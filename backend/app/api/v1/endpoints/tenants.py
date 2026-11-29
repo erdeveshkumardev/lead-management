@@ -106,7 +106,8 @@ def _status_for(provider: str, cfg: IntegrationConfig) -> str:
     if not cfg.is_enabled:
         return "Disabled"
     if provider == "facebook":
-        return "Connected" if (cfg.api_key and cfg.secret_key) else "Action Required"
+        # "Connect with Facebook" needs no per-company App Secret (the platform's Meta app signs the calls)
+        return "Connected" if (cfg.api_key and (cfg.secret_key or cfg.connected_via == "oauth")) else "Action Required"
     if provider == "indiamart" and cfg.status == "Error":
         return "Error"
     return "Connected"
@@ -121,6 +122,8 @@ def serialize_integrations(tenant: Tenant, include_tokens: bool = True) -> Dict[
         item: Dict[str, Any] = {
             "is_enabled": cfg.is_enabled,
             "account_id": cfg.account_id,
+            "page_name": cfg.page_name,
+            "connected_via": cfg.connected_via,
             "allowed_domains": cfg.allowed_domains,
             "auto_sync": cfg.auto_sync,
             "last_sync_at": cfg.last_sync_at,
@@ -241,6 +244,9 @@ async def update_tenant_integrations(tenant_id: str, payload: UpdateIntegrations
         if "account_id" in conf:
             account_id = clean_text(conf["account_id"], 100)
             if account_id != cfg.account_id:
+                if provider == "facebook" and cfg.connected_via == "oauth":
+                    raise HTTPException(status_code=409, detail="This company is connected through Facebook sign-in. "
+                                                                "Disconnect the Page first to change these values by hand.")
                 cfg.account_id = account_id
                 changed.append(f"{provider}.account_id")
         if "allowed_domains" in conf:
@@ -259,6 +265,11 @@ async def update_tenant_integrations(tenant_id: str, payload: UpdateIntegrations
                 raise HTTPException(status_code=400, detail=f"{provider}.{field} is too long.")
             if text == (decrypt_str(getattr(cfg, field)) or ""):
                 continue  # same value as stored: nothing to do, nothing to record
+            if provider == "facebook" and field in ("api_key", "secret_key"):
+                if cfg.connected_via == "oauth":
+                    raise HTTPException(status_code=409, detail="This company is connected through Facebook sign-in. "
+                                                                "Disconnect the Page first to enter the tokens by hand.")
+                cfg.connected_via = "manual"
             setattr(cfg, field, encrypt_str(text) if text else None)
             changed.append(f"{provider}.{field}")
         if provider == "indiamart" and cfg.status == "Error" and any(c.startswith("indiamart.") for c in changed):

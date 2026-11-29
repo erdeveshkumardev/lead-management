@@ -26,5 +26,5 @@ def configure_logging(json_logs: bool = True, level: int = logging.INFO) -> None
     root = logging.getLogger()
     root.handlers = [handler]
     root.setLevel(level)
-    for noisy in ("uvicorn.access",):
+    for noisy in ("uvicorn.access", "httpx", "httpcore"):  # httpx logs full URLs, which can contain access tokens
         logging.getLogger(noisy).setLevel(logging.WARNING)

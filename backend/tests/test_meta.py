@@ -1,0 +1,242 @@
+"""Meta (Facebook / Instagram) Lead Ads: platform app settings, "Connect with Facebook" and the shared webhook."""
+import hashlib
+import hmac
+import json
+from urllib.parse import parse_qs, urlparse
+
+from app.core.crypto import decrypt_str, is_encrypted
+from app.models.lead import Lead
+from app.models.meta_connection import MetaPendingConnection
+from app.models.platform_config import PlatformConfig
+from app.models.tenant import Tenant
+from app.services import meta_service
+from tests.test_platform_security import platform_admin
+
+APP_ID = "123456789012345"
+APP_SECRET = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+PAGES = [
+    {"id": "1001", "name": "Alpha Page", "access_token": "PAGE-TOKEN-1"},
+    {"id": "1002", "name": "Alpha Second Page", "access_token": "PAGE-TOKEN-2"},
+]
+
+
+class FakeMeta:
+    """Stands in for graph.facebook.com so no test needs a network."""
+
+    def __init__(self, monkeypatch, pages=None):
+        self.calls = []
+        self.pages = PAGES if pages is None else pages
+        monkeypatch.setattr("app.services.meta_service._graph", self.graph)
+
+    async def graph(self, method, path, params=None):
+        self.calls.append((method, path))
+        params = params or {}
+        if path == "oauth/access_token":
+            if params.get("code"):
+                return {"access_token": "short-user-token"}
+            if params.get("grant_type") == "fb_exchange_token":
+                return {"access_token": "long-user-token"}
+            return {"access_token": "app-token"}
+        if path == "me/accounts":
+            return {"data": self.pages}
+        if path.endswith("/subscribed_apps"):
+            return {"success": True}
+        raise AssertionError(f"unexpected Graph call {method} {path}")
+
+
+async def configure_platform(root_client, root_headers):
+    resp = await root_client.put("/api/v1/meta/platform", headers=root_headers,
+                                 json={"app_id": APP_ID, "app_secret": APP_SECRET})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+async def connect_page(session, page_id):
+    """The whole browser journey: start, Facebook sends the person back, choose a Page."""
+    started = await session.post("/api/v1/meta/connect/start")
+    assert started.status_code == 200, started.text
+    state = parse_qs(urlparse(started.json()["url"]).query)["state"][0]
+    back = await session.client.get("/api/v1/meta/callback", params={"code": "abc", "state": state})
+    assert back.status_code == 303 and back.headers["location"].endswith("?meta=connected"), back.headers.get("location")
+    return await session.post("/api/v1/meta/connect/select", json={"page_id": page_id})
+
+
+async def test_platform_settings_are_super_admin_only_and_the_secret_is_never_returned(world):
+    assert (await world.admin_a.get("/api/v1/meta/platform")).status_code == 403
+    assert (await world.admin_a.put("/api/v1/meta/platform", json={"app_id": APP_ID})).status_code == 403
+
+    client, root = await platform_admin()
+    first = (await client.get("/api/v1/meta/platform", headers=root)).json()
+    assert first["configured"] is False and first["verify_token"].startswith("vt_")
+    assert first["webhook_url"].endswith("/api/v1/webhooks/meta") and first["redirect_uri"].endswith("/api/v1/meta/callback")
+    assert "leads_retrieval" in first["permissions"] and first["graph_version"] == "v25.0"
+
+    assert (await client.put("/api/v1/meta/platform", headers=root, json={"app_id": "not-a-number"})).status_code == 400
+    assert (await client.put("/api/v1/meta/platform", headers=root, json={"app_secret": "short"})).status_code == 400
+    assert (await client.put("/api/v1/meta/platform", headers=root, json={"graph_version": "latest"})).status_code == 400
+
+    saved = await configure_platform(client, root)
+    assert saved["configured"] is True and saved["app_id"] == APP_ID
+    assert APP_SECRET not in json.dumps(saved) and "••••" in saved["app_secret"]
+    stored = await PlatformConfig.find_one({"key": "meta"})
+    assert is_encrypted(stored.meta_app_secret) and decrypt_str(stored.meta_app_secret) == APP_SECRET
+
+    # sending the masked value back keeps the stored secret
+    again = await client.put("/api/v1/meta/platform", headers=root, json={"app_id": APP_ID, "app_secret": saved["app_secret"]})
+    assert again.status_code == 200
+    assert decrypt_str((await PlatformConfig.find_one({"key": "meta"})).meta_app_secret) == APP_SECRET
+
+    old = first["verify_token"]
+    rotated = (await client.post("/api/v1/meta/platform/regenerate-verify-token", headers=root)).json()
+    assert rotated["verify_token"] != old
+
+    # platform administrators have no company; the company screens refuse them (and ordinary staff)
+    assert (await client.get("/api/v1/meta/status", headers=root)).status_code == 403
+    assert (await world.staff_a.get("/api/v1/meta/status")).status_code == 403
+
+
+async def test_platform_credentials_check_with_meta(world, monkeypatch):
+    fake = FakeMeta(monkeypatch)
+    client, root = await platform_admin()
+    assert (await client.post("/api/v1/meta/platform/test", headers=root)).status_code == 400  # nothing saved yet
+    await configure_platform(client, root)
+    ok = await client.post("/api/v1/meta/platform/test", headers=root)
+    assert ok.status_code == 200 and ("GET", "oauth/access_token") in fake.calls
+
+
+async def test_connect_with_facebook_end_to_end(world, monkeypatch):
+    fake = FakeMeta(monkeypatch)
+    admin = world.admin_a
+
+    # the platform's Meta app is not set up yet
+    assert (await admin.post("/api/v1/meta/connect/start")).status_code == 409
+    status = (await admin.get("/api/v1/meta/status")).json()
+    assert status["platform_ready"] is False and status["connected"] is False
+
+    client, root = await platform_admin()
+    await configure_platform(client, root)
+    assert (await admin.get("/api/v1/meta/status")).json()["platform_ready"] is True
+
+    started = (await admin.post("/api/v1/meta/connect/start")).json()
+    query = parse_qs(urlparse(started["url"]).query)
+    assert started["url"].startswith("https://www.facebook.com/v25.0/dialog/oauth?")
+    assert query["client_id"] == [APP_ID] and query["redirect_uri"][0].endswith("/api/v1/meta/callback")
+    assert "leads_retrieval" in query["scope"][0] and "pages_manage_metadata" in query["scope"][0]
+    state = query["state"][0]
+
+    callback = "/api/v1/meta/callback"
+    # a forged state, a state without the browser cookie of the person who started it, and a cancelled login
+    forged = await admin.client.get(callback, params={"code": "abc", "state": state + "x"})
+    assert forged.status_code == 303 and "reason=state" in forged.headers["location"]
+    other_browser = await world.admin_b.client.get(callback, params={"code": "abc", "state": state})
+    assert other_browser.status_code == 303 and "reason=state" in other_browser.headers["location"]
+    cancelled = await admin.client.get(callback, params={"error": "access_denied", "state": state})
+    assert cancelled.status_code == 303 and "reason=denied" in cancelled.headers["location"]
+    assert await MetaPendingConnection.find({}).count() == 0 and ("GET", "me/accounts") not in fake.calls
+
+    # a good journey
+    chosen = await connect_page(admin, "1001")
+    assert chosen.status_code == 200, chosen.text
+    assert chosen.json()["connected"] is True and chosen.json()["page_name"] == "Alpha Page"
+    assert ("POST", "1001/subscribed_apps") in fake.calls
+    assert await MetaPendingConnection.find({}).count() == 0
+
+    tenant = await Tenant.get(world.tenant_a.id)
+    fb = tenant.integrations.facebook
+    assert fb.is_enabled and fb.connected_via == "oauth" and fb.account_id == "1001"
+    assert is_encrypted(fb.api_key) and decrypt_str(fb.api_key) == "PAGE-TOKEN-1"
+
+    shown = await admin.get(f"/api/v1/tenants/{world.tenant_a.id}/integrations")
+    facebook = shown.json()["integrations"]["facebook"]
+    assert facebook["status"] == "Connected" and facebook["page_name"] == "Alpha Page" and facebook["connected_via"] == "oauth"
+    assert "PAGE-TOKEN-1" not in shown.text
+
+    # hand-typed tokens cannot silently replace a Facebook-sign-in connection
+    clash = await admin.put(f"/api/v1/tenants/{world.tenant_a.id}/integrations",
+                            json={"integrations": {"facebook": {"api_key": "EAAB-typed-by-hand"}}})
+    assert clash.status_code == 409
+    keep = await admin.put(f"/api/v1/tenants/{world.tenant_a.id}/integrations",
+                           json={"integrations": {"facebook": {"is_enabled": True, "account_id": "1001", "api_key": facebook["api_key"]}}})
+    assert keep.status_code == 200, keep.text
+
+    # a Page feeds one company only
+    taken = await connect_page(world.admin_b, "1001")
+    assert taken.status_code == 409
+
+
+async def test_choosing_a_page_needs_a_fresh_login_and_a_listed_page(world, monkeypatch):
+    FakeMeta(monkeypatch)
+    client, root = await platform_admin()
+    await configure_platform(client, root)
+    admin = world.admin_a
+
+    assert (await admin.post("/api/v1/meta/connect/select", json={"page_id": "1001"})).status_code == 400  # no login yet
+    started = (await admin.post("/api/v1/meta/connect/start")).json()
+    state = parse_qs(urlparse(started["url"]).query)["state"][0]
+    assert (await admin.client.get("/api/v1/meta/callback", params={"code": "abc", "state": state})).status_code == 303
+    pages = (await admin.get("/api/v1/meta/status")).json()["pending_pages"]
+    assert [p["id"] for p in pages] == ["1001", "1002"] and "PAGE-TOKEN" not in json.dumps(pages)
+    assert (await admin.post("/api/v1/meta/connect/select", json={"page_id": "9999"})).status_code == 404
+    # nobody else in the company can finish somebody else's login
+    assert (await world.manager_a.post("/api/v1/meta/connect/select", json={"page_id": "1001"})).status_code in (400, 403)
+
+
+async def test_shared_meta_webhook_routes_each_page_to_its_company(world, client, monkeypatch):
+    fake = FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    assert (await connect_page(world.admin_a, "1001")).status_code == 200
+
+    verify = (await root_client.get("/api/v1/meta/platform", headers=root)).json()["verify_token"]
+    url = "/api/v1/webhooks/meta"
+    assert (await client.get(url, params={"hub.mode": "subscribe", "hub.challenge": "777", "hub.verify_token": "wrong"})).status_code == 403
+    good = await client.get(url, params={"hub.mode": "subscribe", "hub.challenge": "777", "hub.verify_token": verify})
+    assert good.status_code == 200 and good.text == "777"
+
+    fetched = []
+
+    async def fake_fetch(leadgen_id, token):
+        fetched.append((leadgen_id, token))
+        return {"id": leadgen_id, "created_time": "2026-11-28T05:00:00+0000", "campaign_name": "Diwali Sale", "field_data": [
+            {"name": "full_name", "values": ["Meera Shah"]}, {"name": "phone_number", "values": ["+919898077665"]},
+            {"name": "email", "values": ["meera@shah.example"]}]}
+
+    monkeypatch.setattr("app.services.integration_service.fetch_meta_lead", fake_fetch)
+
+    def event(page_id, leadgen_id="555111"):
+        return json.dumps({"object": "page", "entry": [{"id": page_id, "time": 1, "changes": [
+            {"field": "leadgen", "value": {"leadgen_id": leadgen_id, "form_id": "77", "page_id": page_id}}]}]}).encode()
+
+    def sign(raw, secret=APP_SECRET):
+        return {"Content-Type": "application/json", "X-Hub-Signature-256": "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()}
+
+    raw = event("1001")
+    assert (await client.post(url, content=raw, headers={"Content-Type": "application/json"})).status_code == 401  # unsigned
+    assert (await client.post(url, content=raw, headers=sign(raw, "not-the-secret-0000000000000000"))).status_code == 401
+    assert fetched == [] and await Lead.find({}).count() == 0
+
+    ok = await client.post(url, content=raw, headers=sign(raw))
+    assert ok.status_code == 200 and ok.json()["received"] == 1
+    assert fetched == [("555111", "PAGE-TOKEN-1")], "the lead is read with the Page token of the company that owns the Page"
+    lead = await Lead.find_one({})
+    assert lead.tenant_id == str(world.tenant_a.id) and lead.source == "facebook" and lead.full_name == "Meera Shah"
+    assert lead.custom_fields["facebook_campaign_name"] == "Diwali Sale" and lead.custom_fields["facebook_page_id"] == "1001"
+
+    # a Page nobody connected is acknowledged (so Meta does not retry) but creates nothing
+    stranger = event("4242", "999000")
+    ignored = await client.post(url, content=stranger, headers=sign(stranger))
+    assert ignored.status_code == 200 and ignored.json()["received"] == 0 and len(fetched) == 1
+
+    # after disconnecting, the same Page stops delivering and Meta is told to stop sending
+    gone = await world.admin_a.post("/api/v1/meta/disconnect")
+    assert gone.status_code == 200 and gone.json()["connected"] is False
+    assert ("DELETE", "1001/subscribed_apps") in fake.calls
+    fb = (await Tenant.get(world.tenant_a.id)).integrations.facebook
+    assert fb.api_key is None and fb.account_id is None and fb.connected_via is None
+    later = event("1001", "555222")
+    assert (await client.post(url, content=later, headers=sign(later))).json()["received"] == 0
+    assert (await world.admin_a.post("/api/v1/meta/disconnect")).status_code == 400
+
+
+async def test_graph_version_default_is_a_supported_one(world):
+    assert await meta_service.graph_version() == "v25.0"

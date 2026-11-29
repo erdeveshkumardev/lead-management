@@ -4,7 +4,10 @@ Inbound lead webhooks.
 Every provider endpoint is authenticated - there is no "no key configured, accept anything" path:
   * IndiaMART / TradeIndia / Justdial: per-company secret token (URL path, ?token= or X-Webhook-Token header)
   * Meta (Facebook / Instagram) Lead Ads: X-Hub-Signature-256 HMAC with the App Secret; the lead itself is
-    then fetched from the Graph API with the Page Access Token
+    then fetched from the Graph API with the Page Access Token. Two entry points:
+      - /webhooks/meta                    ONE shared address for the platform's Meta app ("Connect with Facebook");
+                                          the Page id in each notification tells which company it belongs to
+      - /webhooks/facebook/<company id>   a company's own Meta app (App Secret + Page token pasted by hand)
   * Website forms: public token + origin allow-list + bot traps, or HMAC / secret key for server-to-server
 All endpoints are rate limited per IP (shared across replicas) and bounded in body size.
 """
@@ -33,6 +36,7 @@ from app.services.adapters.indiamart import IndiaMARTAdapter, extract_indiamart_
 from app.services.adapters.justdial import JustdialAdapter
 from app.services.adapters.tradeindia import TradeIndiaAdapter
 from app.services.adapters.website import WebsiteAdapter
+from app.services import meta_service
 from app.services.integration_service import process_meta_leadgen
 from app.services.lead_service import process_and_save_lead
 
@@ -292,3 +296,63 @@ async def website_form_capture(tenant_id: str, request: Request, token: Optional
     result = await _ingest("website", tenant, [payload])
     result["message"] = "Lead updated (duplicate inquiry)" if result["is_duplicate"] else "New lead captured from website"
     return result
+
+
+# ----------------------------------------------------------------- Meta: one app for every company
+async def _tenant_for_meta_page(page_id: str) -> Optional[Tenant]:
+    """The company that connected this Facebook Page through "Connect with Facebook" (if it is still active)."""
+    if not page_id.isdigit():
+        return None
+    candidates = await Tenant.find({"integrations.facebook.account_id": page_id,
+                                    "integrations.facebook.connected_via": "oauth"}).to_list()
+    for tenant in candidates:
+        cfg = tenant.integrations.facebook
+        if cfg.is_enabled and cfg.api_key and (tenant.status or "ACTIVE").upper() not in INACTIVE_TENANT_STATUSES:
+            return tenant
+    return None
+
+
+@router.get("/meta")
+async def meta_platform_verify(
+    request: Request,
+    hub_mode: Optional[str] = Query(None, alias="hub.mode"),
+    hub_challenge: Optional[str] = Query(None, alias="hub.challenge"),
+    hub_verify_token: Optional[str] = Query(None, alias="hub.verify_token"),
+):
+    """Meta webhook subscription handshake for the platform's Meta app (verify token is set by the super admin)."""
+    await rate_limiter.enforce(f"wh:meta_verify:{get_client_ip(request)}", 20, 60, "Rate limit exceeded. Please retry later.")
+    cfg = await meta_service.get_platform_config()
+    expected = decrypt_str(cfg.meta_verify_token) if cfg else None
+    if hub_mode != "subscribe" or not expected or not constant_time_equals(hub_verify_token, expected):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Verification failed.")
+    return PlainTextResponse((hub_challenge or "")[:200])
+
+
+@router.post("/meta")
+async def meta_platform_webhook(request: Request, background_tasks: BackgroundTasks):
+    # Meta delivers from a few addresses and may batch: a generous limit, but still a limit
+    await _rate_limit(request, "meta", "platform", settings.WEBHOOK_RATE_LIMIT_PER_MINUTE * 10)
+    raw, payload = await _read_payload(request)
+    cfg = await meta_service.get_platform_config()
+    secret = decrypt_str(cfg.meta_app_secret) if cfg else None
+    if not _hmac_valid(secret, raw, request.headers.get("x-hub-signature-256")):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid signature.")
+
+    handled = ignored = 0
+    for entry in (payload.get("entry") or [])[:MAX_RECORDS_PER_CALL]:
+        if not isinstance(entry, dict):
+            continue
+        for change in entry.get("changes") or []:
+            if not isinstance(change, dict) or change.get("field") != "leadgen" or not isinstance(change.get("value"), dict):
+                continue
+            value = change["value"]
+            tenant = await _tenant_for_meta_page(str(value.get("page_id") or entry.get("id") or ""))
+            if not tenant:
+                ignored += 1  # a Page nobody connected (or a suspended company): acknowledged, so Meta does not retry
+                continue
+            background_tasks.add_task(process_meta_leadgen, str(tenant.id), decrypt_str(tenant.integrations.facebook.api_key), value)
+            handled += 1
+    if ignored:
+        logger.info("Meta notification ignored for %s Page(s) that are not connected to an active company", ignored)
+    return {"status": "success", "received": handled}
+

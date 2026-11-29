@@ -14,6 +14,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { AuditLogPage } from './pages/AuditLogPage';
 import { SuperAdminPortal } from './pages/superadmin/SuperAdminPortal';
 import { GlobalMastersPortal } from './pages/superadmin/GlobalMastersPortal';
+import { MetaPlatformPortal } from './pages/superadmin/MetaPlatformPortal';
 import { CompanyMastersPage } from './pages/masters/CompanyMastersPage';
 import { TeamManager } from './pages/team/TeamManager';
 import { FirstLoginPasswordModal } from './components/FirstLoginPasswordModal';
@@ -35,7 +36,7 @@ const readResetToken = (): string | null => {
 const tabsFor = (session: SessionState | null): string[] => {
   const user = session?.user;
   if (!user) return [];
-  if (user.role === 'super_admin') return ['superadmin', 'global_masters', 'audit'];
+  if (user.role === 'super_admin') return ['superadmin', 'global_masters', 'meta_platform', 'audit'];
   const tabs = ['dashboard', 'kanban', 'leads', 'products'];
   if (can(user, 'billing_view')) tabs.push('invoices');
   if (can(user, 'team_manage')) tabs.push('team');
@@ -190,6 +191,13 @@ export function App() {
     }
   }, [currentTab]);
 
+  // Back from Facebook ("Connect with Facebook"): open Settings, which shows the Pages to choose from
+  useEffect(() => {
+    if (currentUser && new URLSearchParams(window.location.search).has('meta') && allowedTabs.includes('settings')) {
+      setCurrentTab('settings');
+    }
+  }, [currentUser, allowedTabs]);
+
   // Navigation guard (a convenience only: the API refuses anything the person may not do)
   useEffect(() => {
     if (currentUser && allowedTabs.length > 0 && !allowedTabs.includes(currentTab)) {
@@ -303,6 +311,8 @@ export function App() {
         return { title: 'Super Admin Portal', subtitle: 'Manage company tenants, subscriptions & user seat limits' };
       case 'global_masters':
         return { title: 'Global Platform Masters Center', subtitle: 'Standardize States & GST codes, Countries, Cities, and Industries across the ecosystem' };
+      case 'meta_platform':
+        return { title: 'Meta (Facebook / Instagram) App', subtitle: 'One Meta app for the platform: companies then connect their Facebook Pages with one click' };
       case 'company_masters':
         return { title: 'Company CRM Masters Configuration', subtitle: 'Manage Lead Categories (Hot/Warm/Cold), Sources, Lost Reasons, Follow-up Types, & Campaigns' };
       case 'team':
@@ -489,6 +499,7 @@ export function App() {
                 {/* Platform administration (super admin only) */}
                 {currentTab === 'superadmin' && isSuperAdmin && <SuperAdminPortal />}
                 {currentTab === 'global_masters' && isSuperAdmin && <GlobalMastersPortal />}
+                {currentTab === 'meta_platform' && isSuperAdmin && <MetaPlatformPortal />}
 
                 {/* Security & audit trail */}
                 {currentTab === 'audit' && allowedTabs.includes('audit') && <AuditLogPage platform={isSuperAdmin} />}

@@ -7,6 +7,7 @@ from app.api.v1.endpoints import (
     invoices,
     leads,
     masters,
+    meta,
     products,
     profile,
     settings_communication,
@@ -31,3 +32,4 @@ api_router.include_router(tenants.router)
 api_router.include_router(masters.router)
 api_router.include_router(settings_communication.router)
 api_router.include_router(audit.router)
+api_router.include_router(meta.router)

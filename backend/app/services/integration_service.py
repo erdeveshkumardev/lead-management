@@ -17,19 +17,31 @@ logger = logging.getLogger("app.integrations")
 _TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 
 
+_META_LEAD_FIELDS = "id,created_time,field_data,form_id,ad_id,ad_name,adset_name,campaign_id,campaign_name,platform,is_organic"
+_META_LEAD_FIELDS_BASIC = "id,created_time,field_data,form_id,ad_id,campaign_id"
+
+
 async def fetch_meta_lead(leadgen_id: str, page_access_token: str) -> Optional[Dict[str, Any]]:
     if not leadgen_id.isdigit():
         return None
-    url = f"https://graph.facebook.com/{settings.META_GRAPH_API_VERSION}/{leadgen_id}"
+    from app.services.meta_service import graph_version  # local import: meta_service is only needed here
+
+    url = f"https://graph.facebook.com/{await graph_version()}/{leadgen_id}"
     async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-        resp = await client.get(url, params={
-            "access_token": page_access_token,
-            "fields": "id,created_time,field_data,form_id,ad_id,campaign_id",
-        })
-    if resp.status_code != 200:
-        logger.warning("Meta Graph lead fetch failed (status=%s)", resp.status_code)
-        return None
-    return resp.json()
+        for fields in (_META_LEAD_FIELDS, _META_LEAD_FIELDS_BASIC):
+            resp = await client.get(url, params={"access_token": page_access_token, "fields": fields})
+            if resp.status_code == 200:
+                return resp.json()
+            try:
+                error = (resp.json() or {}).get("error") or {}
+            except ValueError:
+                error = {}
+            # code 190 = token expired / revoked, 10 and 200 = a permission is missing (see the app's App Review status)
+            logger.warning("Meta Graph lead fetch failed (status=%s code=%s subcode=%s)",
+                           resp.status_code, error.get("code"), error.get("error_subcode"))
+            if resp.status_code != 400 or error.get("code") in (190, 10, 200):
+                break  # a second try with fewer fields only helps when Meta rejected a field name
+    return None
 
 
 async def process_meta_leadgen(tenant_id: str, page_access_token: Optional[str], event: Dict[str, Any]) -> None:
@@ -44,6 +56,7 @@ async def process_meta_leadgen(tenant_id: str, page_access_token: Optional[str],
             return
         lead_obj.setdefault("form_id", event.get("form_id"))
         lead_obj.setdefault("ad_id", event.get("ad_id"))
+        lead_obj.setdefault("page_id", event.get("page_id"))
         dto = FacebookAdapter().parse_payload(lead_obj, tenant_id)
         await process_and_save_lead(dto)
     except Exception:

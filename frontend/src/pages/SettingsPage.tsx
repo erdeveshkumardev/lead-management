@@ -4,6 +4,7 @@ import { CommunicationSettingsTab } from '../components/CommunicationSettingsTab
 import { ConfirmModal } from '../components/ConfirmModal';
 import { PasswordInput } from '../components/PasswordInput';
 import { SecretInput } from '../components/SecretInput';
+import { MetaConnectPanel } from '../components/MetaConnectPanel';
 import { gstinProblem, normalizeGstin, stateCodeFromGstin } from '../utils/gst';
 import { formatIndianDateTime } from '../utils/dateUtils';
 import { AlertCircle, Building2, CheckCircle2, Copy, Eye, KeyRound, RefreshCw, Save, ShieldCheck, Trash2, X } from 'lucide-react';
@@ -26,6 +27,7 @@ interface ProviderState {
   allowed_domains: string; // comma separated (website forms)
   webhook_path: string;
   verify_token: string;
+  connected_via: string;
   status: string;
   last_sync_at?: string | null;
   last_sync_status?: string | null;
@@ -41,6 +43,7 @@ const emptyProvider = (): ProviderState => ({
   allowed_domains: '',
   webhook_path: '',
   verify_token: '',
+  connected_via: '',
   status: '',
   last_sync_at: null,
   last_sync_status: null,
@@ -69,6 +72,7 @@ const fromServer = (raw: any): Record<Provider, ProviderState> => {
       allowed_domains: Array.isArray(item.allowed_domains) ? item.allowed_domains.join(', ') : '',
       webhook_path: item.webhook_path || '',
       verify_token: item.verify_token || '',
+      connected_via: item.connected_via || '',
       status: item.status || '',
       last_sync_at: item.last_sync_at || null,
       last_sync_status: item.last_sync_status || null,
@@ -185,6 +189,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, tenantI
       alive = false;
     };
   }, [allowed, loadIntegrations, loadCustomFields]);
+
+  /** After "Connect with Facebook" changed something: refresh the Facebook card only (other unsaved edits stay). */
+  const refreshFacebook = useCallback(async () => {
+    const res = await api.getCompanyIntegrations();
+    if (!isApiError(res)) setProvider('facebook', fromServer(res.integrations).facebook);
+  }, []);
 
   const copyToClipboard = async (text: string, keyName: string) => {
     try {
@@ -594,8 +604,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, tenantI
           {/* Meta / Facebook */}
           <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-sm space-y-4">
             {cardHeader('facebook', 'FB', 'bg-blue-50 text-blue-600 border-blue-200', 'Meta / Facebook Lead Ads', 'Leads from Facebook and Instagram lead forms.')}
-            {fb.is_enabled ? (
-              <div className="space-y-4">
+            <MetaConnectPanel onChanged={refreshFacebook} flash={flash} />
+            {fb.is_enabled && fb.connected_via === 'oauth' ? (
+              <p className="text-[11px] text-slate-500">Connected through Facebook sign-in: no App Secret or token is needed here.</p>
+            ) : fb.is_enabled ? (
+              <details className="group">
+              <summary className="cursor-pointer text-[11px] font-bold text-slate-600 hover:text-indigo-700">Advanced: use your own Meta app (manual set-up)</summary>
+              <div className="space-y-4 mt-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="font-semibold text-slate-700 block mb-1">1. Callback URL</label>
@@ -644,8 +659,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, tenantI
                   </p>
                 )}
               </div>
+              </details>
             ) : (
-              disabledNote('Disabled. Switch it on if you run lead ads on Facebook or Instagram.')
+              disabledNote('Switched off: manual Meta calls are refused. Use "Connect with Facebook" above, or switch it on for the manual set-up.')
             )}
           </div>
 

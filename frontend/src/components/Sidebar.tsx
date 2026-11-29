@@ -14,6 +14,7 @@ import {
   UserPlus,
   LogOut,
   Globe,
+  Link2,
   Sliders,
   ShieldCheck,
   X
@@ -36,6 +37,7 @@ interface SidebarProps {
 const NAV_ITEMS = [
   { id: 'superadmin', label: 'Tenants & Licensing', icon: Building2 },
   { id: 'global_masters', label: 'Global Masters', icon: Globe },
+  { id: 'meta_platform', label: 'Meta (Facebook) App', icon: Link2 },
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'kanban', label: 'Kanban Pipeline', icon: KanbanSquare },
   { id: 'leads', label: 'All Leads', icon: Users },

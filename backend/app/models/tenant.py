@@ -57,6 +57,8 @@ class IntegrationConfig(BaseModel):
     webhook_token: Optional[str] = None  # inbound webhook authentication token
     verify_token: Optional[str] = None  # Meta webhook verification token
     allowed_domains: List[str] = Field(default_factory=list)
+    page_name: Optional[str] = None  # Meta: name of the connected Facebook Page
+    connected_via: Optional[str] = None  # Meta: "oauth" (Connect with Facebook) or "manual" (pasted tokens)
     auto_sync: bool = True
     last_sync_at: Optional[datetime] = None
     last_sync_status: Optional[str] = None

@@ -116,7 +116,7 @@ class Settings(BaseSettings):
     BOOTSTRAP_SUPERADMIN_NAME: str = "Platform Super Admin"
 
     # ---------------- Integrations ----------------
-    META_GRAPH_API_VERSION: str = "v19.0"
+    META_GRAPH_API_VERSION: str = "v25.0"  # fallback only; the super admin can change it in the application
     INDIAMART_PULL_URL: str = "https://mapi.indiamart.com/wservce/crm/crmListing/v2/"
     ENABLE_SCHEDULER: bool = True
     ENABLE_LEAD_SIMULATOR: Optional[bool] = None  # test-lead tool for admins; default: off in production

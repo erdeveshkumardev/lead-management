@@ -713,6 +713,22 @@ export const api = {
 
   syncIndiamartNow: () => request(`/tenants/${tenantId()}/integrations/indiamart/sync`, { method: 'POST' }),
 
+  // ---------------------------------------------------------------------------------------------
+  // Meta (Facebook / Instagram) Lead Ads
+  // ---------------------------------------------------------------------------------------------
+  /** Platform administrator: the Meta app every company connects its Pages through. */
+  getMetaPlatform: () => request('/meta/platform'),
+  saveMetaPlatform: (payload: { app_id?: string; app_secret?: string; graph_version?: string }) =>
+    request('/meta/platform', { method: 'PUT', body: payload }),
+  regenerateMetaVerifyToken: () => request('/meta/platform/regenerate-verify-token', { method: 'POST' }),
+  testMetaPlatform: () => request('/meta/platform/test', { method: 'POST' }),
+
+  /** Company administrator: "Connect with Facebook". */
+  getMetaStatus: () => request('/meta/status'),
+  startMetaConnect: () => request('/meta/connect/start', { method: 'POST' }),
+  selectMetaPage: (pageId: string) => request('/meta/connect/select', { method: 'POST', body: { page_id: pageId } }),
+  disconnectMeta: () => request('/meta/disconnect', { method: 'POST' }),
+
   updateTenantProfile: (_tenantId: string | undefined, payload: any) =>
     request(`/tenants/${tenantId()}/profile`, { method: 'PUT', body: payload }),
 

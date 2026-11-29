@@ -13,6 +13,8 @@ from app.models.custom_field import CustomFieldDefinition
 from app.models.invoice import Invoice
 from app.models.lead import Lead
 from app.models.masters import GlobalMasterItem
+from app.models.meta_connection import MetaPendingConnection
+from app.models.platform_config import PlatformConfig
 from app.models.product import Product
 from app.models.session import RefreshSession
 from app.models.tenant import Tenant
@@ -31,6 +33,8 @@ DOCUMENT_MODELS = [
     GlobalMasterItem,
     RefreshSession,
     AuditLog,
+    PlatformConfig,
+    MetaPendingConnection,
 ]
 
 db_client: Optional[AsyncIOMotorClient] = None

@@ -48,6 +48,11 @@ class FacebookAdapter(BaseLeadAdapter):
             custom["facebook_form_id"] = str(raw_data.get("form_id"))
         if raw_data.get("ad_id"):
             custom["facebook_ad_id"] = str(raw_data.get("ad_id"))
+        # where the lead came from (shown on the lead; useful for judging campaigns)
+        for key in ("page_id", "campaign_id", "campaign_name", "adset_name", "ad_name", "platform", "is_organic"):
+            value = raw_data.get(key)
+            if value not in (None, "") and not isinstance(value, (dict, list)):
+                custom[f"facebook_{key}"] = str(value)
         return StandardLeadDTO(
             tenant_id=tenant_id,
             source="facebook",

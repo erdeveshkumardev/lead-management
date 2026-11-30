@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { LoginPage } from './components/LoginPage';
+import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
 import { ResetPasswordPage } from './components/ResetPasswordPage';
 import { KanbanBoard } from './components/KanbanBoard';
 import { ConvertToBillModal } from './components/ConvertToBillModal';
@@ -276,6 +277,15 @@ export function App() {
       setShowSimulateModal(false);
     }, 2000);
   };
+
+  const isPrivacyPolicyRoute =
+    typeof window !== 'undefined' &&
+    (['/privacy-policy', '/privacy'].includes(window.location.pathname.replace(/\/+$/, '')) ||
+      window.location.hash.startsWith('#/privacy-policy'));
+
+  if (isPrivacyPolicyRoute) {
+    return <PrivacyPolicyPage />;
+  }
 
   // 0. While the saved session is being resumed
   if (booting) {

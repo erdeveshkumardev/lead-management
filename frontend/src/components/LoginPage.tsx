@@ -335,12 +335,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, notice }) 
           )}
 
           {/* Secure Footer Information */}
-          <div className="pt-4 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500">
+          <div className="pt-4 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500 gap-2 flex-wrap">
             <div className="flex items-center gap-1.5">
               <ShieldCheck className="h-4 w-4 text-emerald-500/80" />
               <span>Encrypted connection &middot; Two-factor sign-in supported</span>
             </div>
-            <span>v3.0 Secure</span>
+            <div className="flex items-center gap-3">
+              <a href="/privacy-policy" className="text-slate-400 hover:text-indigo-300 transition-colors">
+                Privacy Policy
+              </a>
+              <span>v3.0 Secure</span>
+            </div>
           </div>
         </div>
       </div>

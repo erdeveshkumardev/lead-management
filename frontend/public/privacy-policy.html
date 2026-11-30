@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Lead-to-Cash LMS</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #020617;
+      --card: #0f172a;
+      --border: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #818cf8;
+      --accent-bg: rgba(99, 102, 241, 0.12);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      padding: 2rem 1rem 4rem;
+    }
+    .container {
+      max-width: 820px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 2.25rem 2rem;
+    }
+    .badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--accent);
+      background: var(--accent-bg);
+      border: 1px solid rgba(129, 140, 248, 0.25);
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      margin-bottom: 0.75rem;
+    }
+    h1 {
+      margin: 0 0 0.35rem;
+      font-size: 1.75rem;
+      color: #ffffff;
+    }
+    .updated {
+      color: var(--muted);
+      font-size: 0.85rem;
+      margin-bottom: 2rem;
+    }
+    h2 {
+      margin: 1.75rem 0 0.6rem;
+      font-size: 1.15rem;
+      color: #ffffff;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.4rem;
+    }
+    p, li {
+      color: var(--text);
+      font-size: 0.95rem;
+    }
+    ul {
+      padding-left: 1.25rem;
+      margin: 0.5rem 0 1rem;
+    }
+    li { margin-bottom: 0.4rem; }
+    code {
+      background: rgba(148, 163, 184, 0.14);
+      padding: 0.12rem 0.38rem;
+      border-radius: 5px;
+      font-size: 0.85em;
+      color: #c7d2fe;
+    }
+    .footer {
+      margin-top: 2.25rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 1rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <span class="badge">Lead-to-Cash LMS</span>
+    <h1>Privacy Policy</h1>
+    <p class="updated">Last updated: November 2026</p>
+
+    <p>
+      This Privacy Policy explains how <strong>Lead-to-Cash LMS</strong> ("we", "our", or "the Platform")
+      collects, uses, stores, and protects information when organizations and their authorized team members
+      use our lead management, CRM, and GST billing application, including integrations with Meta
+      (Facebook and Instagram Lead Ads).
+    </p>
+
+    <h2>1. Information We Collect</h2>
+    <ul>
+      <li>
+        <strong>Account &amp; Authentication Data:</strong> Full name, business email address, role,
+        permissions, and security audit logs (login timestamps, IP address, and browser user-agent).
+        Passwords are stored using strong Argon2id hashing and are never stored in plain text.
+      </li>
+      <li>
+        <strong>Lead &amp; Customer Inquiry Data:</strong> Contact details (such as name, phone number,
+        email address, company name, city/state, product interest, and inquiry messages) submitted through
+        connected lead sources or entered manually by your team.
+      </li>
+      <li>
+        <strong>Billing &amp; Business Records:</strong> Quotations, tax invoices, GSTIN details, product
+        catalogs, and payment records managed by each company workspace.
+      </li>
+      <li>
+        <strong>Session Cookies:</strong> Strictly necessary <code>HttpOnly</code> authentication cookies
+        used solely to maintain secure user sessions. We do not use advertising or third-party tracking cookies.
+      </li>
+    </ul>
+
+    <h2>2. Meta (Facebook &amp; Instagram) Lead Ads Integration</h2>
+    <p>
+      When a company administrator connects a Facebook Page using <strong>Connect with Facebook</strong>,
+      we request only the permissions required to sync Lead Ads into their private CRM workspace:
+    </p>
+    <ul>
+      <li><code>pages_show_list</code> — To list the Facebook Pages managed by the administrator so they can choose which Page to connect.</li>
+      <li><code>pages_read_engagement</code> &amp; <code>pages_manage_metadata</code> — To subscribe the selected Page to real-time lead webhook notifications.</li>
+      <li><code>leads_retrieval</code> &amp; <code>pages_manage_ads</code> — To securely fetch Lead Ad form submissions generated from your Meta ad campaigns into your CRM pipeline.</li>
+    </ul>
+    <p>
+      Page access tokens obtained through Meta OAuth are encrypted at rest before storage and are used
+      exclusively to retrieve leads for the authorized company workspace.
+    </p>
+
+    <h2>3. How We Use Information</h2>
+    <ul>
+      <li>To authenticate users, enforce role-based access control, and protect workspaces against unauthorized access.</li>
+      <li>To capture, organize, and track sales leads, follow-ups, and conversions across your team.</li>
+      <li>To generate GST-compliant quotations and invoices.</li>
+      <li>To send optional transactional notifications (such as password resets or lead alerts) when configured.</li>
+    </ul>
+
+    <h2>4. Data Isolation &amp; Security</h2>
+    <p>
+      The Platform enforces strict multi-tenant data isolation so each company's leads, invoices, and
+      integration credentials remain completely separate from other organizations. Sensitive integration
+      tokens, webhook secrets, and credentials are encrypted at rest using authenticated symmetric encryption.
+    </p>
+
+    <h2>5. Data Sharing</h2>
+    <p>
+      We do <strong>not</strong> sell, rent, or trade your personal data or lead data with third parties.
+      Data is processed solely for operating your organization's CRM and billing workflows.
+    </p>
+
+    <h2>6. Data Retention &amp; Deletion Instructions</h2>
+    <ul>
+      <li>
+        <strong>Disconnecting Meta / Facebook:</strong> A company administrator can disconnect their
+        Facebook Page at any time from <strong>Settings &rarr; Integrations &rarr; Disconnect</strong>.
+        Doing so immediately removes the stored Page access token and stops receiving new Meta leads.
+      </li>
+      <li>
+        <strong>Account &amp; Lead Data Deletion:</strong> Users or company administrators may request
+        deactivation or deletion of their workspace data by contacting their organization administrator
+        or the platform administrator.
+      </li>
+    </ul>
+
+    <h2>7. Contact</h2>
+    <p>
+      If you have questions about this Privacy Policy or wish to request data deletion, please contact
+      your organization's workspace administrator or reach out to the platform support team.
+    </p>
+
+    <div class="footer">
+      <span>&copy; Lead-to-Cash LMS</span>
+      <a href="/">Return to Sign In</a>
+    </div>
+  </main>
+</body>
+</html>

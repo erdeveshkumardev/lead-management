@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { api, apiMessage, isApiError } from '../services/api';
 import { PasswordInput } from './PasswordInput';
 import {
-  Zap,
   Mail,
   ArrowRight,
   ArrowLeft,
@@ -133,22 +132,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, notice }) 
         <div className="lg:col-span-5 p-5 sm:p-8 lg:p-10 bg-gradient-to-br from-indigo-950/80 via-slate-900 to-slate-950 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-slate-800/80">
           <div>
             {/* Brand Header */}
-            <div className="flex items-center space-x-3 lg:mb-8">
-              <div className="h-11 w-11 rounded-2xl bg-gradient-to-tr from-indigo-600 to-blue-500 flex items-center justify-center text-white shadow-xl shadow-indigo-500/25">
-                <Zap className="h-6 w-6" />
-              </div>
-              <div>
-                <span className="text-xl font-black text-white tracking-tight">Lead-to-Cash</span>
-                <span className="block text-[10px] font-bold text-indigo-400 uppercase tracking-widest">
-                  Enterprise LMS & Billing
-                </span>
+            <div className="lg:mb-8">
+              <div className="inline-flex items-center bg-white rounded-2xl px-4 py-2.5 shadow-xl shadow-indigo-950/40">
+                <img
+                  src="/logos/leadcrm-logo-transparent.png"
+                  alt="LeadCRM — Every Lead. One Platform."
+                  className="h-12 sm:h-14 w-auto object-contain"
+                />
               </div>
             </div>
 
             <div className="hidden lg:block space-y-4">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 text-xs font-bold border border-indigo-500/30">
                 <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-                <span>Enterprise Multi-Tenant Platform</span>
+                <span>All-in-One Sales &amp; Billing Suite</span>
               </span>
               <h2 className="text-2xl sm:text-3xl font-extrabold text-white leading-tight">
                 Turn Every Inquiry Into Verified GST Bills
@@ -163,7 +160,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, notice }) 
           <div className="hidden lg:block mt-8 pt-6 border-t border-slate-800/80 space-y-2.5 text-xs text-slate-300">
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
-              <span>Dedicated Multi-Tenant Isolation</span>
+              <span>Private &amp; Encrypted Workspace Security</span>
             </div>
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-indigo-400" />

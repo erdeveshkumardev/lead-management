@@ -165,6 +165,7 @@ export interface Lead {
   category?: 'HOT' | 'WARM' | 'COLD' | string;
   assigned_to_user_id?: string;
   assigned_to_user_name?: string;
+  created_by_id?: string;
   custom_fields: Record<string, any>;
   conversion_info: {
     is_converted: boolean;
@@ -395,6 +396,7 @@ interface RequestOptions {
   body?: unknown;
   form?: FormData;
   headers?: Record<string, string>;
+  signal?: AbortSignal;
 }
 
 const rawFetch = (path: string, options: RequestOptions = {}): Promise<Response> => {
@@ -415,6 +417,7 @@ const rawFetch = (path: string, options: RequestOptions = {}): Promise<Response>
     body,
     credentials: 'include', // lets the browser attach / store the HttpOnly refresh cookie
     cache: 'no-store',
+    signal: options.signal,
   });
 };
 
@@ -975,4 +978,146 @@ export const api = {
   // ---------------------------------------------------------------------------------------------
   getAuditLogs: (params: { action?: string; status?: string; actor_id?: string; skip?: number; limit?: number } = {}) =>
     requestOr<{ total: number; items: any[] }>(`/audit/logs${query(params)}`, { total: 0, items: [] }),
+};
+
+// =====================================================================================================
+//  Real-time lead event stream (SSE over fetch so the in-memory Bearer token stays off the URL)
+// =====================================================================================================
+export type LeadStreamEvent =
+  | { type: 'lead_created' | 'lead_updated'; lead_id: string; lead: Lead; is_duplicate?: boolean }
+  | { type: 'lead_deleted' | 'lead_removed'; lead_id: string }
+  | { type: 'leads_refresh'; reason: string; created?: number; duplicates?: number };
+
+export const openLeadEventStream = (
+  onEvent: (event: LeadStreamEvent) => void,
+  onStatus?: (connected: boolean) => void,
+): (() => void) => {
+  let stopped = false;
+  let controller: AbortController | null = null;
+  let retryTimer: number | null = null;
+  let backoffMs = 2000;
+
+  const scheduleReconnect = (delayMs: number) => {
+    if (stopped) return;
+    if (retryTimer !== null) window.clearTimeout(retryTimer);
+    retryTimer = window.setTimeout(() => {
+      retryTimer = null;
+      void connect();
+    }, delayMs);
+  };
+
+  const dispatchBlock = (block: string): boolean => {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const rawLine of block.split(/\r?\n/)) {
+      if (!rawLine || rawLine.startsWith(':')) continue;
+      if (rawLine.startsWith('event:')) eventName = rawLine.slice(6).trim();
+      else if (rawLine.startsWith('data:')) dataLines.push(rawLine.slice(5).trimStart());
+    }
+    if (!dataLines.length) return false;
+    if (eventName === 'replaced') {
+      stopped = true;
+      return false;
+    }
+    if (eventName === 'reconnect') return true;
+    try {
+      const parsed = JSON.parse(dataLines.join('\n'));
+      if (
+        eventName === 'lead_created' ||
+        eventName === 'lead_updated' ||
+        eventName === 'lead_deleted' ||
+        eventName === 'lead_removed' ||
+        eventName === 'leads_refresh'
+      ) {
+        onEvent({ type: eventName, ...parsed } as LeadStreamEvent);
+      }
+    } catch {
+      // ignore malformed event frames
+    }
+    return false;
+  };
+
+  const connect = async () => {
+    if (stopped) return;
+    controller = new AbortController();
+    let reconnectFast = false;
+    try {
+      if (!accessToken) {
+        const outcome = await refreshSession();
+        if (outcome === 'signed-out') {
+          onStatus?.(false);
+          return;
+        }
+        if (outcome === 'unavailable') {
+          onStatus?.(false);
+          scheduleReconnect(backoffMs);
+          backoffMs = Math.min(backoffMs * 2, 30000);
+          return;
+        }
+      }
+
+      let res = await rawFetch('/events/leads', {
+        headers: { Accept: 'text/event-stream' },
+        signal: controller.signal,
+      });
+
+      if (res.status === 401) {
+        const outcome = await refreshSession();
+        if (outcome === 'signed-out') {
+          onStatus?.(false);
+          return;
+        }
+        if (outcome === 'ok') {
+          res = await rawFetch('/events/leads', {
+            headers: { Accept: 'text/event-stream' },
+            signal: controller.signal,
+          });
+        }
+      }
+
+      if (!res.ok || !res.body) {
+        onStatus?.(false);
+        if (res.status === 403 || res.status === 401) return;
+        scheduleReconnect(backoffMs);
+        backoffMs = Math.min(backoffMs * 2, 30000);
+        return;
+      }
+
+      onStatus?.(true);
+      backoffMs = 2000;
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (!stopped) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop() || '';
+        for (const part of parts) {
+          if (dispatchBlock(part)) {
+            reconnectFast = true;
+          }
+        }
+      }
+    } catch {
+      // AbortError on cleanup or transient network error
+    } finally {
+      onStatus?.(false);
+      if (!stopped) {
+        const delay = reconnectFast ? 250 : backoffMs;
+        if (!reconnectFast) backoffMs = Math.min(backoffMs * 2, 30000);
+        scheduleReconnect(delay);
+      }
+    }
+  };
+
+  void connect();
+
+  return () => {
+    stopped = true;
+    if (retryTimer !== null) window.clearTimeout(retryTimer);
+    controller?.abort();
+  };
 };

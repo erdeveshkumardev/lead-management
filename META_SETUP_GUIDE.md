@@ -8,7 +8,7 @@ Ek Meta app **platform ke liye ek baar** banti hai (Super Admin). Har company ph
 - Iske liye Meta ki ek **Developer App** chahiye, jise permissions milte hain.
 - **Development mode**: sirf wo log connect kar sakte hain jinka app mein role hai (Admin/Developer/Tester). Apne Page se testing ke liye kaafi.
 - **Live mode**: kisi bhi company ka Page connect ho sake, iske liye Meta App Review + Business Verification chahiye (Part D).
-- Meta ko **public HTTPS** address chahiye. `localhost` par webhook nahi chalega: server (jaise https://leadcrm.travistas.in) par chalao.
+- Meta ko **public HTTPS** address chahiye. `localhost` par webhook nahi chalega: server (jaise https://leadcrm.wagorbit.com) par chalao.
 
 ## Part A: Meta Developer account aur app
 1. https://developers.facebook.com par us Facebook account se login karo jo aapke Page ka admin hai. "Get Started" se developer account banao (phone/email verify).
@@ -16,7 +16,7 @@ Ek Meta app **platform ke liye ek baar** banti hai (Super Admin). Har company ph
 3. App Dashboard > **App settings > Basic**:
    - **App ID** copy karo.
    - **App Secret** > Show, copy karo.
-   - **App Domains** mein apna domain likho (leadcrm.travistas.in).
+   - **App Domains** mein apna domain likho (leadcrm.wagorbit.com).
    - **Privacy Policy URL** daalo (Live mode ke liye zaroori hai).
 4. **Add product**: "Webhooks" aur "Facebook Login for Business" (ya "Facebook Login") add karo.
 

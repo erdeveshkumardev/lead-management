@@ -34,8 +34,10 @@ from app.services.adapters.indiamart import IndiaMARTAdapter
 from app.services.adapters.website import WebsiteAdapter
 from app.services.lead_service import (
     ASSIGNABLE_ROLES, adjust_assignment_counts, append_timeline, find_lead_summaries, lead_base_query, mutate_lead,
-    normalize_email, normalize_phone_number, process_and_save_lead, refresh_follow_ups, serialize_lead,
+    normalize_email, normalize_phone_number, process_and_save_lead, publish_lead_summary, refresh_follow_ups,
+    serialize_lead,
 )
+from app.services.realtime import publish_lead_event, publish_tenant_refresh
 from app.services.notification_service import NotificationService
 
 router = APIRouter(prefix="/leads", tags=["Leads CRM"])
@@ -294,7 +296,7 @@ async def import_leads_csv(file: UploadFile = File(...), tenant_id: Optional[str
             )
             if not dto.full_name.strip():
                 raise ValueError("Name is missing")
-            _, is_dup = await process_and_save_lead(dto, actor_id=ctx.user_id, actor_name=ctx.display_name)
+            _, is_dup = await process_and_save_lead(dto, actor_id=ctx.user_id, actor_name=ctx.display_name, notify=False)
             duplicates += int(is_dup)
             created += int(not is_dup)
         except Exception as exc:
@@ -302,6 +304,8 @@ async def import_leads_csv(file: UploadFile = File(...), tenant_id: Optional[str
                 errors.append(f"Line {line}: {str(exc)[:120] if isinstance(exc, ValueError) else 'invalid row'}")
     await audit("lead.imported", ctx=ctx, tenant_id=tid, entity_type="lead",
                 details={"created": created, "duplicates": duplicates, "errors": len(errors)})
+    if created or duplicates:
+        publish_tenant_refresh(tid, "csv_import", {"created": created, "duplicates": duplicates})
     return {"status": "success", "created": created, "duplicates": duplicates, "errors": errors,
             "message": f"Import finished: {created} new, {duplicates} already existed, {len(errors)} skipped."}
 
@@ -507,6 +511,7 @@ async def update_lead(lead_id: str, payload: LeadUpdateRequest, tenant_id: Optio
     lead = await mutate_lead(str(lead.id), lead.tenant_id, _mutate)
     await audit("lead.updated", ctx=ctx, tenant_id=lead.tenant_id, entity_type="lead", entity_id=str(lead.id),
                 details={"fields": ", ".join(sorted(data.keys()))})
+    publish_lead_summary("lead_updated", lead)
     return serialize_lead(lead)
 
 
@@ -527,6 +532,7 @@ async def delete_lead(lead_id: str, tenant_id: Optional[str] = None,
     await adjust_assignment_counts(old_assignee, None)
     await audit("lead.deleted", ctx=ctx, tenant_id=lead.tenant_id, entity_type="lead", entity_id=str(lead.id),
                 details={"name": lead.full_name})
+    publish_lead_event("lead_deleted", lead.tenant_id, lead_id=str(lead.id), assigned_to_user_id=old_assignee)
     return {"status": "success", "message": "Lead deleted"}
 
 
@@ -545,6 +551,7 @@ async def restore_lead(lead_id: str, tenant_id: Optional[str] = None,
     await lead.save()
     await adjust_assignment_counts(None, lead.assigned_to_user_id)
     await audit("lead.restored", ctx=ctx, tenant_id=tid, entity_type="lead", entity_id=str(lead.id))
+    publish_lead_summary("lead_created", lead)
     return {"status": "success", "lead": serialize_lead(lead)}
 
 
@@ -571,6 +578,7 @@ async def update_lead_stage(lead_id: str, payload: LeadStageUpdateRequest, tenan
         refresh_follow_ups(l, datetime.utcnow(), f"Auto-resolved: Stage moved to {stage_display}")
 
     lead = await mutate_lead(str(lead.id), lead.tenant_id, _mutate)
+    publish_lead_summary("lead_updated", lead)
     return {"status": "success", "lead": serialize_lead(lead)}
 
 
@@ -591,6 +599,7 @@ async def update_lead_category(lead_id: str, payload: LeadCategoryUpdateRequest,
         append_timeline(l, TimelineItem(activity_type="CATEGORY_CHANGE", note=note, **_actor(ctx)))
 
     lead = await mutate_lead(str(lead.id), lead.tenant_id, _mutate)
+    publish_lead_summary("lead_updated", lead)
     return {"status": "success", "lead": serialize_lead(lead)}
 
 
@@ -632,8 +641,9 @@ async def _assign(ctx: AuthContext, lead: Lead, target: Optional[User], note: Op
         append_timeline(l, TimelineItem(activity_type="ASSIGNMENT", note=text, **_actor(ctx),
                                         metadata={"from": old_id, "to": new_id}))
 
-    await mutate_lead(str(lead.id), lead.tenant_id, _mutate)
+    updated = await mutate_lead(str(lead.id), lead.tenant_id, _mutate)
     await adjust_assignment_counts(old_id, new_id)
+    publish_lead_summary("lead_updated", updated, previous_assignee_id=old_id)
     return True
 
 

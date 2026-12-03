@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lead, api, apiMessage, can, isApiError, CurrentUser, PipelineStage, TeamMember } from '../services/api';
+import { leadKey, onLeadStreamEvent } from '../utils/leadEvents';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { gstinProblem, normalizeGstin } from '../utils/gst';
 import { safeHttpsUrl, WHATSAPP_HOSTS } from '../utils/links';
@@ -61,6 +62,8 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
   onMoveStage
 }) => {
   const [leads, setLeads] = useState<Lead[]>([]);
+  const leadsRef = useRef<Lead[]>(leads);
+  leadsRef.current = leads;
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -216,6 +219,63 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
     }, 250);
     return () => clearTimeout(timer);
   }, [loadLeads, currentUser?.id]);
+
+  // Real-time live table updates (no page reload / no extra API call per incoming lead)
+  useEffect(() => {
+    return onLeadStreamEvent((event) => {
+      if (event.type === 'leads_refresh') {
+        loadLeads();
+        return;
+      }
+
+      if (event.type === 'lead_deleted' || event.type === 'lead_removed') {
+        const targetId = event.lead_id;
+        if (!targetId) return;
+        const existed = leadsRef.current.some((item) => leadKey(item) === targetId);
+        if (existed) {
+          setLeads((prev) => prev.filter((item) => leadKey(item) !== targetId));
+          setTotal((t) => Math.max(0, t - 1));
+        }
+        return;
+      }
+
+      if (!('lead' in event) || !event.lead) return;
+      const incoming = event.lead;
+      const targetId = leadKey(incoming) || event.lead_id;
+      if (!targetId) return;
+      const existed = leadsRef.current.some((item) => leadKey(item) === targetId);
+      const noSearch = !search.trim();
+      const noFollowUpFilter = !followUpFilter || followUpFilter === 'all';
+      const noCustomRange = dateFilter !== 'custom';
+      const matchesFilters =
+        noSearch &&
+        noFollowUpFilter &&
+        noCustomRange &&
+        (selectedStage === 'all' || incoming.stage === selectedStage) &&
+        (selectedSource === 'all' || incoming.source === selectedSource) &&
+        (selectedCategory === 'all' || incoming.category === selectedCategory) &&
+        (!viewAll ||
+          selectedStaff === 'all' ||
+          (selectedStaff === 'unassigned' ? !incoming.assigned_to_user_id : incoming.assigned_to_user_id === selectedStaff));
+
+      if (existed) {
+        if (!matchesFilters && noSearch && noFollowUpFilter && noCustomRange) {
+          setLeads((prev) => prev.filter((item) => leadKey(item) !== targetId));
+          setTotal((t) => Math.max(0, t - 1));
+          return;
+        }
+        setLeads((prev) =>
+          prev.map((item) => (leadKey(item) === targetId ? { ...item, ...incoming } : item)),
+        );
+        return;
+      }
+
+      if (page === 0 && matchesFilters) {
+        setLeads((prev) => [incoming, ...prev.filter((item) => leadKey(item) !== targetId)].slice(0, PAGE_SIZE));
+        setTotal((t) => t + 1);
+      }
+    });
+  }, [loadLeads, page, search, followUpFilter, dateFilter, selectedStage, selectedSource, selectedCategory, viewAll, selectedStaff]);
 
   const handleAssignLead = async (leadId: string, staffId: string) => {
     const res = await api.assignLead(leadId, staffId === 'unassigned' ? null : staffId);

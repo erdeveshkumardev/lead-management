@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { api, apiMessage, isApiError } from '../services/api';
 import { PasswordChecklist, PasswordInput } from './PasswordInput';
 import { passwordIsAcceptable } from '../utils/password';
-import { AlertCircle, ArrowRight, CheckCircle2, KeyRound, Zap } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, KeyRound } from 'lucide-react';
 
 interface ResetPasswordPageProps {
   /** One-time token from the e-mailed link. Held in memory only; it is removed from the address bar on load. */
@@ -41,11 +41,13 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({ token, onD
       <div className="absolute top-1/4 left-1/4 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-indigo-600/15 rounded-full blur-3xl pointer-events-none" />
       <div className="relative z-10 max-w-md w-full bg-slate-900/90 border border-slate-800 rounded-3xl shadow-2xl p-8 space-y-6 backdrop-blur-xl">
         <div className="flex items-center space-x-3">
-          <div className="h-11 w-11 rounded-2xl bg-gradient-to-tr from-indigo-600 to-blue-500 flex items-center justify-center text-white shadow-xl shadow-indigo-500/25">
-            <Zap className="h-6 w-6" />
-          </div>
+          <img
+            src="/logos/leadcrm-icon-256.png"
+            alt="LeadCRM"
+            className="h-11 w-11 rounded-2xl shadow-xl shadow-indigo-500/25 object-contain shrink-0"
+          />
           <div>
-            <span className="text-xl font-black text-white tracking-tight">Lead-to-Cash</span>
+            <span className="text-xl font-black text-white tracking-tight">LeadCRM</span>
             <span className="block text-[10px] font-bold text-indigo-400 uppercase tracking-widest">Set a new password</span>
           </div>
         </div>

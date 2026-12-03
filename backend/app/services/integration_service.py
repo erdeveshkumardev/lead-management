@@ -107,15 +107,19 @@ async def sync_indiamart_for_tenant(tenant: Tenant) -> Tuple[int, int, str]:
         return 0, 0, message
 
     adapter = IndiaMARTAdapter()
-    for record in extract_indiamart_records(data):
-        if not record.get("UNIQUE_QUERY_ID"):
-            continue
+    records = [r for r in extract_indiamart_records(data) if r.get("UNIQUE_QUERY_ID")]
+    bulk = len(records) > 5
+    for record in records:
         try:
-            _, is_dup = await process_and_save_lead(adapter.parse_payload(record, str(tenant.id)))
+            _, is_dup = await process_and_save_lead(adapter.parse_payload(record, str(tenant.id)), notify=not bulk)
             duplicates += int(is_dup)
             created += int(not is_dup)
         except ValueError:
             continue
+    if bulk and (created or duplicates):
+        from app.services.realtime import publish_tenant_refresh
+
+        publish_tenant_refresh(str(tenant.id), "indiamart_sync", {"created": created, "duplicates": duplicates})
     message = f"Synced: {created} new, {duplicates} duplicate/updated"
     await _save_sync_state(tenant, datetime.utcnow(), message)
     return created, duplicates, message

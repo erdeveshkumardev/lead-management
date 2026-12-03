@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { api, apiMessage, can, isApiError, Lead, CurrentUser } from '../services/api';
+import { onLeadStreamEvent } from '../utils/leadEvents';
 import { 
   Users, 
   Receipt, 
@@ -39,22 +40,41 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const canBill = can(currentUser, 'billing_convert');
 
   // The server decides the scope: people without "view all leads" get their own numbers only.
-  const loadMetrics = async () => {
-    setLoading(true);
+  const loadMetrics = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     const res = await api.getDashboardMetrics();
     if (isApiError(res)) {
-      setLoadError(apiMessage(res, 'The dashboard could not be loaded.'));
-      setMetrics(null);
+      if (!silent) {
+        setLoadError(apiMessage(res, 'The dashboard could not be loaded.'));
+        setMetrics(null);
+      }
     } else {
       setLoadError('');
       setMetrics(res);
     }
-    setLoading(false);
-  };
+    if (!silent) setLoading(false);
+  }, []);
 
   useEffect(() => {
-    loadMetrics();
-  }, [currentUser?.id]);
+    loadMetrics(false);
+  }, [currentUser?.id, loadMetrics]);
+
+  // Keep Dashboard live only while mounted, with debounced silent refresh on lead changes
+  useEffect(() => {
+    let timer: number | null = null;
+    const unsub = onLeadStreamEvent((event) => {
+      if (event.type === 'lead_updated' && !event.is_duplicate) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void loadMetrics(true);
+      }, 400);
+    });
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      unsub();
+    };
+  }, [loadMetrics]);
 
   if (loading) {
     return (
@@ -69,7 +89,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     return (
       <div role="alert" className="py-16 text-center text-xs space-y-3">
         <p className="font-bold text-rose-700">{loadError}</p>
-        <button onClick={loadMetrics} className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-bold">
+        <button onClick={() => loadMetrics(false)} className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-bold">
           Try again
         </button>
       </div>

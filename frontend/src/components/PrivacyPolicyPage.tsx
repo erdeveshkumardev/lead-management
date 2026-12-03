@@ -8,7 +8,7 @@ export const PrivacyPolicyPage: React.FC = () => {
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/25 text-indigo-300 text-xs font-bold">
             <ShieldCheck className="h-3.5 w-3.5" />
-            <span>Lead-to-Cash LMS</span>
+            <span>LeadCRM</span>
           </div>
           <a
             href="/"
@@ -25,7 +25,7 @@ export const PrivacyPolicyPage: React.FC = () => {
         </div>
 
         <p className="text-sm text-slate-300 leading-relaxed">
-          This Privacy Policy explains how <strong>Lead-to-Cash LMS</strong> (&ldquo;we&rdquo;, &ldquo;our&rdquo;, or
+          This Privacy Policy explains how <strong>LeadCRM</strong> (&ldquo;we&rdquo;, &ldquo;our&rdquo;, or
           &ldquo;the Platform&rdquo;) collects, uses, stores, and protects information when organizations and their
           authorized team members use our lead management, CRM, and GST billing application, including integrations
           with Meta (Facebook and Instagram Lead Ads).
@@ -85,7 +85,7 @@ export const PrivacyPolicyPage: React.FC = () => {
         <section className="space-y-2">
           <h2 className="text-base font-bold text-white border-b border-slate-800 pb-1.5">4. Data Isolation &amp; Security</h2>
           <p className="text-sm text-slate-300 leading-relaxed">
-            The Platform enforces strict multi-tenant data isolation so each company&rsquo;s leads, invoices, and
+            The Platform enforces strict workspace data isolation so each organization&rsquo;s leads, invoices, and
             integration credentials remain completely separate from other organizations. Sensitive integration tokens,
             webhook secrets, and credentials are encrypted at rest using authenticated symmetric encryption.
           </p>
@@ -115,7 +115,7 @@ export const PrivacyPolicyPage: React.FC = () => {
         </section>
 
         <footer className="pt-4 border-t border-slate-800 flex items-center justify-between text-xs text-slate-500">
-          <span>&copy; Lead-to-Cash LMS</span>
+          <span>&copy; LeadCRM</span>
           <a href="/" className="text-indigo-400 hover:text-indigo-300 font-semibold">Return to Sign In</a>
         </footer>
       </main>

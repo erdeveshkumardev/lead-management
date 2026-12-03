@@ -21,8 +21,13 @@ import { TeamManager } from './pages/team/TeamManager';
 import { FirstLoginPasswordModal } from './components/FirstLoginPasswordModal';
 import { UserProfileModal } from './components/UserProfileModal';
 import { TwoFactorSetup } from './components/TwoFactorSetup';
-import { Lead, PipelineStage, SessionState, api, apiMessage, can, getSession, isApiError, onSessionChange } from './services/api';
-import { Zap, X, CheckCircle2, Sliders, ShieldCheck, Building2, Bell, ChevronRight, AlertCircle, LogOut, Loader2, Menu } from 'lucide-react';
+import { Lead, PipelineStage, SessionState, api, apiMessage, can, getSession, isApiError, onSessionChange, openLeadEventStream } from './services/api';
+import { applyLeadEventToKanban, emitLeadStreamEvent } from './utils/leadEvents';
+import {
+  LiveAlertPrefs, desktopNotificationState, formatSourceLabel, loadLiveAlertPrefs,
+  playLeadChime, requestDesktopNotificationPermission, saveLiveAlertPrefs, showDesktopLeadNotification,
+} from './utils/leadNotifications';
+import { Zap, X, CheckCircle2, Sliders, ShieldCheck, Building2, Bell, ChevronRight, AlertCircle, LogOut, Loader2, Menu, Volume2, VolumeX, Radio } from 'lucide-react';
 
 /** Reads the one-time token from a "#/reset-password?token=…" link (the part after # never reaches a server). */
 const readResetToken = (): string | null => {
@@ -84,6 +89,16 @@ export function App() {
   const [simulateError, setSimulateError] = useState<string>('');
   const [simulating, setSimulating] = useState(false);
   const [toast, setToast] = useState<string>('');
+  const [liveConnected, setLiveConnected] = useState(false);
+  const [liveLeadAlert, setLiveLeadAlert] = useState<{ lead: Lead; isDuplicate: boolean } | null>(null);
+  const [alertPrefs, setAlertPrefs] = useState<LiveAlertPrefs>(loadLiveAlertPrefs);
+  const [desktopPerm, setDesktopPerm] = useState(() => desktopNotificationState());
+  const [showLiveMenu, setShowLiveMenu] = useState(false);
+  const alertPrefsRef = useRef(alertPrefs);
+  alertPrefsRef.current = alertPrefs;
+  const stagesRef = useRef(stages);
+  stagesRef.current = stages;
+  const hadLiveDisconnect = useRef(false);
 
   // kept for the screens that still take a tenant id prop; the server ignores it and uses the session
   const activeTenantId = tenantInfo?.id || currentUser?.tenant_id || '';
@@ -152,6 +167,12 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  useEffect(() => {
+    if (!liveLeadAlert) return;
+    const timer = window.setTimeout(() => setLiveLeadAlert(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [liveLeadAlert]);
+
   // ---- data --------------------------------------------------------------------------------------
   const loadStages = useCallback(async () => {
     const res = await api.getPipelineStages();
@@ -185,8 +206,77 @@ export function App() {
     loadFollowUpSummary();
   }, [workspaceReady, currentUser?.id, loadStages, loadKanban, loadFollowUpSummary]);
 
+  // Single lightweight SSE connection per workspace tab: updates UI in <1s with zero polling
   useEffect(() => {
-    if (workspaceReady && (currentTab === 'kanban' || currentTab === 'dashboard')) {
+    if (!workspaceReady || !currentUser?.id) {
+      setLiveConnected(false);
+      return;
+    }
+    const INBOUND_SOURCES = new Set(['website', 'facebook', 'indiamart', 'tradeindia', 'justdial', 'whatsapp']);
+    const stop = openLeadEventStream(
+      (event) => {
+        if (event.type === 'leads_refresh') {
+          loadKanban();
+          loadFollowUpSummary();
+          emitLeadStreamEvent(event);
+          return;
+        }
+
+        const defaultStage = stagesRef.current[0]?.id || 'NEW';
+        setKanbanData((prev) => applyLeadEventToKanban(prev, event, defaultStage));
+        emitLeadStreamEvent(event);
+
+        if (event.type === 'lead_created' || (event.type === 'lead_updated' && event.is_duplicate)) {
+          const lead = event.lead;
+          const isInbound = INBOUND_SOURCES.has((lead.source || '').toLowerCase());
+          const byOtherUser = lead.created_by_id && lead.created_by_id !== currentUser.id;
+          if (isInbound || byOtherUser) {
+            const isDup = Boolean(event.is_duplicate);
+            setLiveLeadAlert({ lead, isDuplicate: isDup });
+            if (alertPrefsRef.current.sound) playLeadChime();
+            if (alertPrefsRef.current.desktop) {
+              showDesktopLeadNotification(lead, isDup, () => {
+                setSelectedLeadForDetail(lead);
+              });
+            }
+          }
+        }
+      },
+      (connected) => {
+        setLiveConnected(connected);
+        if (!connected) {
+          hadLiveDisconnect.current = true;
+        } else if (hadLiveDisconnect.current) {
+          hadLiveDisconnect.current = false;
+          loadKanban();
+          loadFollowUpSummary();
+        }
+      },
+    );
+    return () => {
+      stop();
+      setLiveConnected(false);
+    };
+  }, [workspaceReady, currentUser?.id, loadKanban, loadFollowUpSummary]);
+
+  const updateAlertPrefs = (patch: Partial<LiveAlertPrefs>) => {
+    setAlertPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveLiveAlertPrefs(next);
+      return next;
+    });
+  };
+
+  const handleEnableDesktopAlerts = async () => {
+    const perm = await requestDesktopNotificationPermission();
+    setDesktopPerm(perm);
+    if (perm === 'granted') {
+      updateAlertPrefs({ desktop: true });
+    }
+  };
+
+  useEffect(() => {
+    if (workspaceReady && !liveConnected && (currentTab === 'kanban' || currentTab === 'dashboard')) {
       loadKanban();
       loadFollowUpSummary();
     }
@@ -425,6 +515,89 @@ export function App() {
               </div>
             )}
 
+            {/* Live Lead Stream & Desktop Alert Controls */}
+            {!isSuperAdmin && !gated && (
+              <div className="relative flex items-center gap-1.5">
+                {desktopPerm === 'default' && (
+                  <button
+                    type="button"
+                    onClick={handleEnableDesktopAlerts}
+                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold shadow-sm transition-colors cursor-pointer"
+                    title="Allow browser push notifications for new leads"
+                  >
+                    <Bell className="h-3 w-3" />
+                    <span>Enable Push</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDesktopPerm(desktopNotificationState());
+                    setShowLiveMenu((v) => !v);
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 text-slate-200 text-[11px] font-bold transition-colors cursor-pointer"
+                  title="Real-time lead updates & push alerts"
+                >
+                  <span className={`h-2 w-2 rounded-full ${liveConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+                  <Radio className="h-3.5 w-3.5 text-slate-300 hidden sm:inline" />
+                  <span className="hidden md:inline">{liveConnected ? 'Live' : 'Connecting'}</span>
+                </button>
+                {showLiveMenu && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setShowLiveMenu(false)} aria-hidden="true" />
+                    <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl p-3.5 z-50 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                        <span className="font-bold text-white">Real-time Lead Alerts</span>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${liveConnected ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
+                          {liveConnected ? 'Connected' : 'Reconnecting'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => updateAlertPrefs({ sound: !alertPrefs.sound })}
+                        className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl bg-slate-800/70 hover:bg-slate-800 text-slate-200"
+                      >
+                        <span className="flex items-center gap-2 font-semibold">
+                          {alertPrefs.sound ? <Volume2 className="h-3.5 w-3.5 text-indigo-400" /> : <VolumeX className="h-3.5 w-3.5 text-slate-500" />}
+                          Sound chime
+                        </span>
+                        <span className={`text-[10px] font-bold ${alertPrefs.sound ? 'text-emerald-400' : 'text-slate-500'}`}>
+                          {alertPrefs.sound ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                      {desktopPerm === 'unsupported' ? (
+                        <p className="text-[10px] text-slate-400 px-1">Desktop push notifications are not supported in this browser.</p>
+                      ) : desktopPerm === 'denied' ? (
+                        <p className="text-[10px] text-amber-300 px-1">Desktop notifications are blocked in browser site settings.</p>
+                      ) : desktopPerm === 'default' ? (
+                        <button
+                          type="button"
+                          onClick={handleEnableDesktopAlerts}
+                          className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px]"
+                        >
+                          Enable Browser Push Alerts
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => updateAlertPrefs({ desktop: !alertPrefs.desktop })}
+                          className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl bg-slate-800/70 hover:bg-slate-800 text-slate-200"
+                        >
+                          <span className="flex items-center gap-2 font-semibold">
+                            <Bell className="h-3.5 w-3.5 text-indigo-400" />
+                            Desktop push popup
+                          </span>
+                          <span className={`text-[10px] font-bold ${alertPrefs.desktop ? 'text-emerald-400' : 'text-slate-500'}`}>
+                            {alertPrefs.desktop ? 'ON' : 'OFF'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
             {/* Notification Bell (Follow-up Alerts) */}
             {!isSuperAdmin && !gated && (
               <button
@@ -660,6 +833,59 @@ export function App() {
       {/* 6. My profile, password, two-factor sign-in and signed-in devices */}
       {showProfileModal && !gated && (
         <UserProfileModal currentUser={currentUser} onClose={() => setShowProfileModal(false)} onLogout={handleLogout} />
+      )}
+
+      {/* Incoming real-time lead alert toast */}
+      {liveLeadAlert && (
+        <div
+          role="status"
+          className="fixed bottom-5 left-5 z-[80] max-w-sm p-3.5 rounded-2xl bg-slate-900 border border-emerald-500/40 text-white text-xs shadow-2xl flex items-start gap-3"
+        >
+          <div className="h-8 w-8 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 flex items-center justify-center shrink-0">
+            <Zap className="h-4 w-4" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="font-extrabold text-emerald-300 truncate">
+              {liveLeadAlert.isDuplicate ? 'Re-inquiry received' : 'New lead arrived'} ({formatSourceLabel(liveLeadAlert.lead.source)})
+            </div>
+            <div className="text-slate-100 font-semibold truncate">{liveLeadAlert.lead.full_name}</div>
+            <div className="text-[11px] text-slate-400 truncate">
+              {[liveLeadAlert.lead.phone || liveLeadAlert.lead.email, liveLeadAlert.lead.product_inquired].filter(Boolean).join(' • ')}
+            </div>
+            <div className="flex flex-wrap items-center gap-3 mt-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = liveLeadAlert.lead;
+                  setLiveLeadAlert(null);
+                  setSelectedLeadForDetail(target);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-300 hover:text-indigo-200"
+              >
+                <span>Open lead</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+              {desktopPerm === 'default' && (
+                <button
+                  type="button"
+                  onClick={handleEnableDesktopAlerts}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 hover:text-emerald-200"
+                >
+                  <Bell className="h-3 w-3" />
+                  <span>Allow Desktop Popups</span>
+                </button>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLiveLeadAlert(null)}
+            aria-label="Dismiss notification"
+            className="text-slate-400 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       )}
 
       {/* Something the server refused (for example a permission) */}

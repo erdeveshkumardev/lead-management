@@ -7,7 +7,6 @@ import {
   Receipt, 
   Package, 
   Settings, 
-  Zap,
   Building2,
   Crown,
   UserCheck,
@@ -122,12 +121,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => goTo(isSuperAdmin ? 'superadmin' : 'dashboard')}
           className="flex items-center space-x-3 cursor-pointer group pr-8 lg:pr-0"
         >
-          <div className="h-10 w-10 rounded-2xl bg-gradient-to-tr from-indigo-600 via-blue-600 to-cyan-500 flex items-center justify-center text-white shadow-lg shadow-indigo-500/30 group-hover:scale-105 transition-transform">
-            <Zap className="h-5 w-5" />
-          </div>
+          <img
+            src="/logos/leadcrm-icon-256.png"
+            alt="LeadCRM"
+            className="h-10 w-10 rounded-2xl shadow-lg shadow-indigo-500/25 group-hover:scale-105 transition-transform object-contain shrink-0"
+          />
           <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between">
-              <span className="text-base font-extrabold tracking-tight text-white">Lead-to-Cash</span>
+              <span className="text-base font-extrabold tracking-tight text-white">LeadCRM</span>
             </div>
             <p className="text-[11px] text-slate-400 font-medium truncate">
               {isSuperAdmin ? 'Platform Administration' : (tenantInfo?.company_name || 'Company workspace')}

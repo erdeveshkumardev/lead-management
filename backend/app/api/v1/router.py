@@ -4,6 +4,7 @@ from app.api.v1.endpoints import (
     analytics,
     audit,
     auth,
+    events,
     invoices,
     leads,
     masters,
@@ -33,3 +34,4 @@ api_router.include_router(masters.router)
 api_router.include_router(settings_communication.router)
 api_router.include_router(audit.router)
 api_router.include_router(meta.router)
+api_router.include_router(events.router)

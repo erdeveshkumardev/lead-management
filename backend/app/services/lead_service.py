@@ -149,6 +149,7 @@ async def process_and_save_lead(
     actor_name: Optional[str] = None,
     auto_assign: bool = False,
     assignee: Optional[Tuple[str, str]] = None,
+    notify: bool = True,
 ) -> Tuple[Lead, bool]:
     """
     New leads start in the Unassigned (open pool) state; a manager / administrator assigns them.
@@ -183,6 +184,8 @@ async def process_and_save_lead(
                 lead.email = email
 
         lead = await mutate_lead(str(existing.id), dto.tenant_id, _merge)
+        if notify:
+            publish_lead_summary("lead_updated", lead, is_duplicate=True)
         return lead, True
 
     agent_id, agent_name = (None, None)
@@ -237,6 +240,8 @@ async def process_and_save_lead(
         ))
     await lead.insert()
     logger.info("Created lead %s (source=%s) assigned to %s", lead.id, lead.source, agent_id)
+    if notify:
+        publish_lead_summary("lead_created", lead)
     return lead, False
 
 
@@ -277,12 +282,32 @@ def serialize_lead(lead: Lead) -> Dict[str, Any]:
     return data
 
 
+def serialize_lead_summary(lead: Lead) -> Dict[str, Any]:
+    """Lean serialized lead matching find_lead_summaries() for lists, Kanban, and SSE events."""
+    data = serialize_lead(lead)
+    data.pop("timeline", None)
+    data.pop("follow_ups", None)
+    return data
+
+
+def publish_lead_summary(
+    event_type: str,
+    lead: Lead,
+    *,
+    previous_assignee_id: Optional[str] = None,
+    is_duplicate: bool = False,
+) -> None:
+    from app.services.realtime import publish_lead_event
+
+    publish_lead_event(
+        event_type,
+        lead.tenant_id,
+        lead=serialize_lead_summary(lead),
+        assigned_to_user_id=lead.assigned_to_user_id,
+        previous_assignee_id=previous_assignee_id,
+        is_duplicate=is_duplicate,
+    )
+
+
 def serialize_leads(leads: List[Lead], summary: bool = False) -> List[Dict[str, Any]]:
-    out = []
-    for lead in leads:
-        data = serialize_lead(lead)
-        if summary:
-            data.pop("timeline", None)
-            data.pop("follow_ups", None)
-        out.append(data)
-    return out
+    return [serialize_lead_summary(lead) if summary else serialize_lead(lead) for lead in leads]

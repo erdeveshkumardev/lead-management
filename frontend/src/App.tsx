@@ -545,7 +545,7 @@ export function App() {
                 {showLiveMenu && (
                   <>
                     <div className="fixed inset-0 z-40" onClick={() => setShowLiveMenu(false)} aria-hidden="true" />
-                    <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl p-3.5 z-50 space-y-2.5 text-xs">
+                    <div className="absolute right-0 top-full mt-2 w-72 rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl p-3.5 z-50 space-y-2.5 text-xs whitespace-normal text-left">
                       <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                         <span className="font-bold text-white">Real-time Lead Alerts</span>
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${liveConnected ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
@@ -568,7 +568,9 @@ export function App() {
                       {desktopPerm === 'unsupported' ? (
                         <p className="text-[10px] text-slate-400 px-1">Desktop push notifications are not supported in this browser.</p>
                       ) : desktopPerm === 'denied' ? (
-                        <p className="text-[10px] text-amber-300 px-1">Desktop notifications are blocked in browser site settings.</p>
+                        <p className="text-[11px] leading-relaxed text-amber-300 px-1">
+                          Desktop popups are blocked by browser or Incognito mode. Allow notifications in site settings or use a normal window.
+                        </p>
                       ) : desktopPerm === 'default' ? (
                         <button
                           type="button"

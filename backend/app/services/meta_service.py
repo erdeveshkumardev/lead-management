@@ -81,7 +81,9 @@ def valid_graph_version(value: str) -> bool:
 
 def public_api_base() -> str:
     """Public address of the API (the browser, Meta and the web server all use the same site)."""
-    return settings.FRONTEND_BASE_URL.rstrip("/") + settings.API_V1_STR
+    base = (settings.FRONTEND_BASE_URL or "").strip(" /")
+    prefix = "/" + (settings.API_V1_STR or "/api/v1").strip(" /")
+    return base + prefix
 
 
 def redirect_uri() -> str:

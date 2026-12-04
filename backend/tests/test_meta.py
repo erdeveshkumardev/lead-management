@@ -240,3 +240,9 @@ async def test_shared_meta_webhook_routes_each_page_to_its_company(world, client
 
 async def test_graph_version_default_is_a_supported_one(world):
     assert await meta_service.graph_version() == "v25.0"
+
+
+def test_redirect_uri_strips_accidental_env_whitespace(monkeypatch):
+    monkeypatch.setattr("app.core.config.settings.FRONTEND_BASE_URL", " https://leadcrm.wagorbit.com / ")
+    assert meta_service.redirect_uri() == "https://leadcrm.wagorbit.com/api/v1/meta/callback"
+    assert meta_service.webhook_url() == "https://leadcrm.wagorbit.com/api/v1/webhooks/meta"

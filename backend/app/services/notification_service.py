@@ -35,7 +35,7 @@ def _digits(phone: Optional[str]) -> str:
 
 
 def _portal_url() -> str:
-    return settings.FRONTEND_BASE_URL.rstrip("/")
+    return (settings.FRONTEND_BASE_URL or "").strip(" /")
 
 
 def _error(message: str, **extra: Any) -> Dict[str, Any]:

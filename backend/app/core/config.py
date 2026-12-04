@@ -132,6 +132,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _fill_dev_defaults(self) -> "Settings":
+        object.__setattr__(self, "FRONTEND_BASE_URL", (self.FRONTEND_BASE_URL or "").strip(" /"))
+        object.__setattr__(self, "API_V1_STR", "/" + (self.API_V1_STR or "/api/v1").strip().strip("/"))
         if not self.SECRET_KEY and not self.is_production:
             # local development convenience only; production must configure the key (see validate_runtime)
             object.__setattr__(self, "SECRET_KEY", secrets.token_urlsafe(48))

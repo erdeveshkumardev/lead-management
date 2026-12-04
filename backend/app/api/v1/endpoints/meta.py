@@ -198,7 +198,7 @@ async def connect_start(request: Request, response: Response, ctx: AuthContext =
 async def connect_callback(request: Request, code: Optional[str] = None, state: Optional[str] = None,
                            error: Optional[str] = None):
     """Facebook sends the browser back here. Only short, fixed result codes are passed on to the web page."""
-    home = settings.FRONTEND_BASE_URL.rstrip("/") + "/"
+    home = (settings.FRONTEND_BASE_URL or "").strip(" /") + "/"
 
     def back(result: str, reason: Optional[str] = None, keep_cookie: bool = False) -> RedirectResponse:
         query = {"meta": result}

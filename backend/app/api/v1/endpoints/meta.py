@@ -41,6 +41,7 @@ company_settings = require_permission("settings_manage")
 
 _APP_ID_RE = re.compile(r"^\d{6,20}$")
 _APP_SECRET_RE = re.compile(r"^[A-Za-z0-9]{16,64}$")
+_ACCESS_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-|.:]{20,1024}$")
 _COOKIE_PATH = f"{settings.API_V1_STR}/meta"
 
 
@@ -48,6 +49,7 @@ _COOKIE_PATH = f"{settings.API_V1_STR}/meta"
 class PlatformUpdate(BaseModel):
     app_id: Optional[str] = Field(default=None, max_length=30)
     app_secret: Optional[str] = Field(default=None, max_length=128)
+    system_access_token: Optional[str] = Field(default=None, max_length=1024)
     graph_version: Optional[str] = Field(default=None, max_length=10)
 
 
@@ -57,6 +59,8 @@ def _platform_view(cfg) -> Dict[str, Any]:
         "app_id": (cfg.meta_app_id or "") if cfg else "",
         "has_app_secret": bool(cfg and cfg.meta_app_secret),
         "app_secret": mask_secret(cfg.meta_app_secret) if cfg else "",
+        "has_system_token": bool(cfg and cfg.meta_system_access_token),
+        "system_access_token": mask_secret(cfg.meta_system_access_token) if cfg else "",
         "graph_version": cfg.meta_graph_version if cfg else settings.META_GRAPH_API_VERSION,
         "verify_token": (decrypt_str(cfg.meta_verify_token) or "") if cfg else "",
         "webhook_url": meta_service.webhook_url(),
@@ -90,6 +94,13 @@ async def update_platform_settings(payload: PlatformUpdate, ctx: AuthContext = D
         if secret != (decrypt_str(cfg.meta_app_secret) or ""):
             cfg.meta_app_secret = encrypt_str(secret) if secret else None
             changed.append("app_secret")
+    if payload.system_access_token is not None and not looks_masked(payload.system_access_token):
+        token = payload.system_access_token.strip()
+        if token and not _ACCESS_TOKEN_RE.match(token):
+            raise HTTPException(status_code=400, detail="The Meta Access Token format looks wrong (no spaces allowed, min 20 chars).")
+        if token != (decrypt_str(cfg.meta_system_access_token) or ""):
+            cfg.meta_system_access_token = encrypt_str(token) if token else None
+            changed.append("system_access_token")
     if payload.graph_version is not None:
         version = payload.graph_version.strip()
         if not meta_service.valid_graph_version(version):

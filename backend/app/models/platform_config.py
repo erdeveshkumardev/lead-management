@@ -15,6 +15,7 @@ class PlatformConfig(Document):
     meta_app_id: Optional[str] = None
     meta_app_secret: Optional[str] = None  # encrypted
     meta_verify_token: Optional[str] = None  # encrypted; typed into Meta's webhook screen once
+    meta_system_access_token: Optional[str] = None  # encrypted; optional Super Admin token for unmapped Graph fetches
     meta_graph_version: str = "v25.0"
     updated_at: datetime = Field(default_factory=datetime.utcnow)
     updated_by: Optional[str] = None

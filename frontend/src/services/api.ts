@@ -699,6 +699,26 @@ export const api = {
   getPlatformAuditLogs: (params: { action?: string; status?: string; tenant_id?: string; skip?: number; limit?: number } = {}) =>
     requestOr<{ total: number; items: any[] }>(`/super-admin/audit-logs${query(params)}`, { total: 0, items: [] }),
 
+  getFacebookRawData: (params: { status?: string; page_id?: string; search?: string; skip?: number; limit?: number } = {}) =>
+    requestOr<{ total: number; items: any[]; summary: Record<string, number>; pages: any[] }>(
+      `/super-admin/facebook-raw${query(params)}`,
+      { total: 0, items: [], summary: { total: 0, pending: 0, distributed: 0, failed: 0, fetched: 0 }, pages: [] },
+    ),
+
+  fetchFacebookRawGraph: (rawId: string, accessToken?: string) =>
+    request(`/super-admin/facebook-raw/${encodeURIComponent(rawId)}/fetch`, {
+      method: 'POST',
+      body: accessToken ? { access_token: accessToken } : {},
+    }),
+
+  distributeFacebookRaw: (payload: {
+    tenant_id: string;
+    page_id?: string;
+    raw_ids?: string[];
+    auto_assign?: boolean;
+    include_failed?: boolean;
+  }) => request('/super-admin/facebook-raw/distribute', { method: 'POST', body: payload }),
+
   // ---------------------------------------------------------------------------------------------
   // Company integrations (IndiaMART, Meta, TradeIndia, Justdial, Website)
   // ---------------------------------------------------------------------------------------------
@@ -721,7 +741,7 @@ export const api = {
   // ---------------------------------------------------------------------------------------------
   /** Platform administrator: the Meta app every company connects its Pages through. */
   getMetaPlatform: () => request('/meta/platform'),
-  saveMetaPlatform: (payload: { app_id?: string; app_secret?: string; graph_version?: string }) =>
+  saveMetaPlatform: (payload: { app_id?: string; app_secret?: string; system_access_token?: string; graph_version?: string }) =>
     request('/meta/platform', { method: 'PUT', body: payload }),
   regenerateMetaVerifyToken: () => request('/meta/platform/regenerate-verify-token', { method: 'POST' }),
   testMetaPlatform: () => request('/meta/platform/test', { method: 'POST' }),

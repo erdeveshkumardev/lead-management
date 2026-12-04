@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.models.audit_log import AuditLog
 from app.models.counter import SequenceCounter
 from app.models.custom_field import CustomFieldDefinition
+from app.models.facebook_raw_data import FacebookRawData
 from app.models.invoice import Invoice
 from app.models.lead import Lead
 from app.models.masters import GlobalMasterItem
@@ -35,6 +36,7 @@ DOCUMENT_MODELS = [
     AuditLog,
     PlatformConfig,
     MetaPendingConnection,
+    FacebookRawData,
 ]
 
 db_client: Optional[AsyncIOMotorClient] = None

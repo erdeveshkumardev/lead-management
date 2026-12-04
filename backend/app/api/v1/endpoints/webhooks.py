@@ -36,7 +36,7 @@ from app.services.adapters.indiamart import IndiaMARTAdapter, extract_indiamart_
 from app.services.adapters.justdial import JustdialAdapter
 from app.services.adapters.tradeindia import TradeIndiaAdapter
 from app.services.adapters.website import WebsiteAdapter
-from app.services import meta_service
+from app.services import facebook_raw_service, meta_service
 from app.services.integration_service import process_meta_leadgen
 from app.services.lead_service import process_and_save_lead
 
@@ -338,21 +338,59 @@ async def meta_platform_webhook(request: Request, background_tasks: BackgroundTa
     if not _hmac_valid(secret, raw, request.headers.get("x-hub-signature-256")):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid signature.")
 
-    handled = ignored = 0
-    for entry in (payload.get("entry") or [])[:MAX_RECORDS_PER_CALL]:
-        if not isinstance(entry, dict):
-            continue
-        for change in entry.get("changes") or []:
-            if not isinstance(change, dict) or change.get("field") != "leadgen" or not isinstance(change.get("value"), dict):
-                continue
-            value = change["value"]
-            tenant = await _tenant_for_meta_page(str(value.get("page_id") or entry.get("id") or ""))
-            if not tenant:
-                ignored += 1  # a Page nobody connected (or a suspended company): acknowledged, so Meta does not retry
-                continue
-            background_tasks.add_task(process_meta_leadgen, str(tenant.id), decrypt_str(tenant.integrations.facebook.api_key), value)
+    events = facebook_raw_service.extract_meta_webhook_events(payload, MAX_RECORDS_PER_CALL)
+    headers_meta = facebook_raw_service.safe_webhook_headers(request)
+    source_ip = get_client_ip(request)
+    platform_token = decrypt_str(cfg.meta_system_access_token) if cfg and cfg.meta_system_access_token else None
+
+    handled = raw_stored = unmapped = 0
+    for event in events:
+        value = event.get("value") if isinstance(event.get("value"), dict) else {}
+        field = str(event.get("field") or "leadgen")
+        page_id = str(value.get("page_id") or event.get("entry_id") or "")
+        leadgen_id = str(value.get("leadgen_id") or "")
+
+        tenant = await _tenant_for_meta_page(page_id) if field == "leadgen" else None
+        page_token = decrypt_str(tenant.integrations.facebook.api_key) if tenant else None
+        can_fetch_graph = field == "leadgen" and bool(leadgen_id) and bool(page_token or platform_token)
+        initial_fetch_status = (
+            "not_fetched" if can_fetch_graph
+            else ("skipped_no_token" if field == "leadgen" else "not_applicable")
+        )
+
+        raw_doc = await facebook_raw_service.create_raw_record(
+            raw_webhook_payload=payload,
+            event=event,
+            webhook_headers=headers_meta,
+            source_ip=source_ip,
+            graph_fetch_status=initial_fetch_status,
+        )
+        raw_stored += 1
+
+        if tenant and page_token and field == "leadgen":
+            background_tasks.add_task(
+                process_meta_leadgen,
+                str(tenant.id),
+                page_token,
+                value,
+                raw_record_id=str(raw_doc.id),
+                tenant_name=tenant.company_name,
+            )
             handled += 1
-    if ignored:
-        logger.info("Meta notification ignored for %s Page(s) that are not connected to an active company", ignored)
-    return {"status": "success", "received": handled}
+        elif platform_token and field == "leadgen" and leadgen_id:
+            background_tasks.add_task(
+                process_meta_leadgen,
+                None,
+                platform_token,
+                value,
+                raw_record_id=str(raw_doc.id),
+                allow_platform_page_token_exchange=True,
+            )
+            unmapped += 1
+        else:
+            unmapped += 1
+
+    if unmapped:
+        logger.info("Meta notification stored in facebook_raw_data at platform level (%s unmapped event(s))", unmapped)
+    return {"status": "success", "received": handled, "raw_stored": raw_stored}
 

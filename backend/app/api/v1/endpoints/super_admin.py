@@ -7,17 +7,19 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
 
 from app.core.audit import audit
+from app.core.crypto import decrypt_str
 from app.core.database import get_document_by_id
 from app.core.deps import AuthContext, invalidate_tenant_cache, require_roles
 from app.core.gst import gstin_error, normalize_gstin, resolve_state_code, state_name, to_decimal
 from app.core.security import generate_temp_password, hash_password, password_policy_errors, temp_password_expiry
-from app.core.validators import clean_text, safe_key, safe_regex
+from app.core.validators import clean_text, is_object_id, safe_key, safe_regex
 from app.models.audit_log import AuditLog
+from app.models.facebook_raw_data import FacebookRawData
 from app.models.invoice import Invoice
 from app.models.lead import Lead
 from app.models.tenant import Tenant
 from app.models.user import User, get_default_permissions_for_role
-from app.services import auth_service
+from app.services import auth_service, facebook_raw_service, meta_service
 from app.services.notification_service import NotificationService
 
 router = APIRouter(prefix="/super-admin", tags=["Super Admin Platform Management"])
@@ -57,6 +59,18 @@ class UpdateCompanyRequest(BaseModel):
 
 class ToggleCompanyStatusRequest(BaseModel):
     status: str
+
+
+class DistributeFacebookRawRequest(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=64)
+    page_id: Optional[str] = Field(default=None, max_length=64)
+    raw_ids: Optional[List[str]] = Field(default=None, max_length=100)
+    auto_assign: bool = False
+    include_failed: bool = True
+
+
+class FetchFacebookRawGraphRequest(BaseModel):
+    access_token: Optional[str] = Field(default=None, max_length=1024)
 
 
 def _company_view(t: Tenant, users: int = 0, leads: int = 0, invoices: int = 0) -> Dict[str, Any]:
@@ -330,3 +344,211 @@ async def platform_audit_logs(
         query["status"] = status
     items: List[AuditLog] = await AuditLog.find(query).sort("-created_at").skip(skip).limit(limit).to_list()
     return {"total": await AuditLog.find(query).count(), "items": items}
+
+
+# =============================================================== Meta Facebook Raw Data & Page Distribution
+_RAW_STATUSES = {"pending", "distributed", "auto_distributed", "duplicate", "failed"}
+
+
+@router.get("/facebook-raw")
+async def list_facebook_raw_data(
+    status: Optional[str] = None,
+    page_id: Optional[str] = None,
+    search: Optional[str] = None,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    ctx: AuthContext = Depends(superadmin),
+):
+    query: Dict[str, Any] = {}
+    if status in _RAW_STATUSES:
+        query["distribution_status"] = status
+    if page_id and page_id.strip():
+        query["page_id"] = page_id.strip()[:64]
+    if search and search.strip():
+        pattern = {"$regex": safe_regex(search, 80), "$options": "i"}
+        query["$or"] = [
+            {"page_id": pattern},
+            {"leadgen_id": pattern},
+            {"form_id": pattern},
+            {"full_name": pattern},
+            {"phone": pattern},
+            {"email": pattern},
+            {"campaign_name": pattern},
+            {"distributed_company_name": pattern},
+        ]
+
+    total = await FacebookRawData.find(query).count()
+    docs = await FacebookRawData.find(query).sort("-received_at").skip(skip).limit(limit).to_list()
+
+    col = FacebookRawData.get_motor_collection()
+    summary = {"total": 0, "pending": 0, "distributed": 0, "failed": 0, "fetched": 0}
+    async for row in col.aggregate([
+        {
+            "$group": {
+                "_id": None,
+                "total": {"$sum": 1},
+                "pending": {"$sum": {"$cond": [{"$eq": ["$distribution_status", "pending"]}, 1, 0]}},
+                "distributed": {"$sum": {"$cond": [{"$in": ["$distribution_status", ["distributed", "auto_distributed", "duplicate"]]}, 1, 0]}},
+                "failed": {"$sum": {"$cond": [{"$eq": ["$distribution_status", "failed"]}, 1, 0]}},
+                "fetched": {"$sum": {"$cond": [{"$eq": ["$graph_fetch_status", "fetched"]}, 1, 0]}},
+            }
+        }
+    ]):
+        summary = {k: int(row.get(k) or 0) for k in summary}
+
+    connected_by_page: Dict[str, Tuple[str, str]] = {}
+    async for tenant_doc in Tenant.get_motor_collection().find(
+        {"integrations.facebook.account_id": {"$nin": [None, ""]}},
+        {"company_name": 1, "integrations.facebook.account_id": 1},
+    ):
+        pid = str((tenant_doc.get("integrations") or {}).get("facebook", {}).get("account_id") or "")
+        if pid:
+            connected_by_page[pid] = (str(tenant_doc["_id"]), str(tenant_doc.get("company_name") or ""))
+
+    pages: List[Dict[str, Any]] = []
+    async for row in col.aggregate([
+        {"$match": {"page_id": {"$nin": [None, ""]}}},
+        {
+            "$group": {
+                "_id": "$page_id",
+                "total": {"$sum": 1},
+                "pending": {"$sum": {"$cond": [{"$eq": ["$distribution_status", "pending"]}, 1, 0]}},
+                "distributed": {"$sum": {"$cond": [{"$in": ["$distribution_status", ["distributed", "auto_distributed", "duplicate"]]}, 1, 0]}},
+                "failed": {"$sum": {"$cond": [{"$eq": ["$distribution_status", "failed"]}, 1, 0]}},
+                "latest_at": {"$max": "$received_at"},
+            }
+        },
+        {"$sort": {"latest_at": -1}},
+        {"$limit": 100},
+    ]):
+        pid = str(row["_id"])
+        mapped_id, mapped_name = connected_by_page.get(pid, (None, None))
+        pages.append({
+            "page_id": pid,
+            "total": int(row.get("total") or 0),
+            "pending": int(row.get("pending") or 0),
+            "distributed": int(row.get("distributed") or 0),
+            "failed": int(row.get("failed") or 0),
+            "latest_at": row.get("latest_at"),
+            "connected_tenant_id": mapped_id,
+            "connected_company_name": mapped_name,
+        })
+
+    return {
+        "total": total,
+        "items": [facebook_raw_service.serialize_raw_record(d) for d in docs],
+        "summary": summary,
+        "pages": pages,
+    }
+
+
+@router.get("/facebook-raw/{raw_id}")
+async def get_facebook_raw_detail(raw_id: str, ctx: AuthContext = Depends(superadmin)):
+    doc = await get_document_by_id(FacebookRawData, raw_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Facebook raw record not found.")
+    return {"status": "success", "item": facebook_raw_service.serialize_raw_record(doc)}
+
+
+@router.post("/facebook-raw/{raw_id}/fetch")
+async def fetch_facebook_raw_graph_details(
+    raw_id: str,
+    payload: Optional[FetchFacebookRawGraphRequest] = None,
+    ctx: AuthContext = Depends(superadmin),
+):
+    doc = await get_document_by_id(FacebookRawData, raw_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Facebook raw record not found.")
+
+    token = clean_text(payload.access_token if payload else None, 1024)
+    if not token:
+        cfg = await meta_service.get_platform_config()
+        token = decrypt_str(cfg.meta_system_access_token) if cfg and cfg.meta_system_access_token else None
+    if not token and doc.page_id:
+        tenant = await Tenant.find_one({"integrations.facebook.account_id": doc.page_id})
+        if tenant and tenant.integrations.facebook.api_key:
+            token = decrypt_str(tenant.integrations.facebook.api_key)
+
+    ok, error = await facebook_raw_service.fetch_graph_for_raw(doc, token)
+    await audit(
+        "platform.facebook_raw_graph_fetch",
+        ctx=ctx,
+        entity_type="facebook_raw_data",
+        entity_id=str(doc.id),
+        status="success" if ok else "failure",
+        details={"page_id": doc.page_id, "leadgen_id": doc.leadgen_id, "error": (error or "")[:200]},
+    )
+    return {
+        "status": "success" if ok else "error",
+        "fetched": ok,
+        "message": "Lead details fetched from Meta Graph API." if ok else (error or "Could not fetch Graph API lead details."),
+        "item": facebook_raw_service.serialize_raw_record(doc),
+    }
+
+
+@router.post("/facebook-raw/distribute")
+async def distribute_facebook_raw_to_company(
+    payload: DistributeFacebookRawRequest,
+    ctx: AuthContext = Depends(superadmin),
+):
+    tenant = await _load_company(payload.tenant_id)
+    if (tenant.status or "ACTIVE").upper() == "SUSPENDED":
+        raise HTTPException(status_code=400, detail="Cannot distribute leads to a suspended company.")
+
+    statuses = ["pending", "failed"] if payload.include_failed else ["pending"]
+    if payload.raw_ids:
+        from bson import ObjectId
+
+        object_ids = [ObjectId(rid) for rid in payload.raw_ids if is_object_id(rid)]
+        if not object_ids:
+            raise HTTPException(status_code=400, detail="No valid raw record IDs provided.")
+        query: Dict[str, Any] = {"_id": {"$in": object_ids}, "distribution_status": {"$in": statuses}}
+    elif payload.page_id and payload.page_id.strip():
+        query = {"page_id": payload.page_id.strip(), "distribution_status": {"$in": statuses}}
+    else:
+        raise HTTPException(status_code=400, detail="Provide either page_id or raw_ids to distribute.")
+
+    docs = await FacebookRawData.find(query).sort("received_at").limit(100).to_list()
+    if not docs:
+        raise HTTPException(status_code=404, detail="No pending raw records matched for distribution.")
+
+    cfg = await meta_service.get_platform_config()
+    fallback_token = decrypt_str(cfg.meta_system_access_token) if cfg and cfg.meta_system_access_token else None
+
+    created = duplicates = failed = 0
+    for doc in docs:
+        outcome, _, _ = await facebook_raw_service.distribute_raw_record(
+            doc,
+            tenant,
+            actor_id=ctx.user_id,
+            actor_name=ctx.display_name or ctx.email,
+            actor_email=ctx.email,
+            auto_assign=payload.auto_assign,
+            fallback_token=fallback_token,
+        )
+        if outcome == "created":
+            created += 1
+        elif outcome == "duplicate":
+            duplicates += 1
+        else:
+            failed += 1
+
+    await audit(
+        "platform.facebook_raw_distributed",
+        ctx=ctx,
+        tenant_id=str(tenant.id),
+        entity_type="facebook_raw_data",
+        entity_id=payload.page_id or (payload.raw_ids[0] if payload.raw_ids else None),
+        details={"page_id": payload.page_id, "matched": len(docs), "created": created, "duplicates": duplicates, "failed": failed},
+    )
+    return {
+        "status": "success",
+        "tenant_id": str(tenant.id),
+        "company_name": tenant.company_name,
+        "total_matched": len(docs),
+        "created": created,
+        "duplicates": duplicates,
+        "failed": failed,
+        "message": f"Processed {len(docs)} record(s) for {tenant.company_name}: {created} created, {duplicates} duplicate, {failed} failed.",
+        "items": [facebook_raw_service.serialize_raw_record(d) for d in docs],
+    }

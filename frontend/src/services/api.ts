@@ -741,8 +741,13 @@ export const api = {
   // ---------------------------------------------------------------------------------------------
   /** Platform administrator: the Meta app every company connects its Pages through. */
   getMetaPlatform: () => request('/meta/platform'),
-  saveMetaPlatform: (payload: { app_id?: string; app_secret?: string; system_access_token?: string; graph_version?: string }) =>
-    request('/meta/platform', { method: 'PUT', body: payload }),
+  saveMetaPlatform: (payload: {
+    app_id?: string;
+    app_secret?: string;
+    system_access_token?: string;
+    login_config_id?: string;
+    graph_version?: string;
+  }) => request('/meta/platform', { method: 'PUT', body: payload }),
   regenerateMetaVerifyToken: () => request('/meta/platform/regenerate-verify-token', { method: 'POST' }),
   testMetaPlatform: () => request('/meta/platform/test', { method: 'POST' }),
 

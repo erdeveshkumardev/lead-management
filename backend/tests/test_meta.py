@@ -367,3 +367,30 @@ async def test_webhook_stores_unmapped_events_in_facebook_raw_data_and_super_adm
         json={"tenant_id": str(world.tenant_b.id), "page_id": "444444444444"},
     )
     assert bad_dist.status_code == 200 and bad_dist.json()["created"] == 0 and bad_dist.json()["failed"] == 1
+
+
+async def test_facebook_login_for_business_config_id_oauth_url(world, monkeypatch):
+    FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+
+    # Non-numeric config_id is rejected
+    bad = await root_client.put("/api/v1/meta/platform", headers=root, json={"login_config_id": "bad-config!"})
+    assert bad.status_code == 400
+
+    saved = await root_client.put("/api/v1/meta/platform", headers=root, json={"login_config_id": "2718411095276150"})
+    assert saved.status_code == 200 and saved.json()["login_config_id"] == "2718411095276150"
+
+    started = await world.admin_a.post("/api/v1/meta/connect/start")
+    assert started.status_code == 200
+    query = parse_qs(urlparse(started.json()["url"]).query)
+    assert query["client_id"] == [APP_ID]
+    assert query["config_id"] == ["2718411095276150"]
+    assert query["response_type"] == ["code"]
+    assert query["override_default_response_type"] == ["true"]
+    assert "scope" not in query
+    assert query["redirect_uri"][0].endswith("/api/v1/meta/callback")
+
+    # End-to-end callback + connect still works cleanly with config_id enabled
+    chosen = await connect_page(world.admin_a, "1001")
+    assert chosen.status_code == 200 and chosen.json()["connected"] is True

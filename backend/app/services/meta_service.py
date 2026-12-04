@@ -122,14 +122,25 @@ def new_nonce() -> str:
 
 async def authorize_url(cfg: PlatformConfig, state: str) -> str:
     version = await graph_version()
-    query = urlencode({
-        "client_id": cfg.meta_app_id,
-        "redirect_uri": redirect_uri(),
-        "state": state,
-        "scope": ",".join(SCOPES),
-        "response_type": "code",
-        "auth_type": "rerequest",  # asks again for anything the person declined last time
-    })
+    config_id = (cfg.meta_login_config_id or "").strip()
+    if config_id:
+        query = urlencode({
+            "client_id": cfg.meta_app_id,
+            "redirect_uri": redirect_uri(),
+            "state": state,
+            "config_id": config_id,
+            "response_type": "code",
+            "override_default_response_type": "true",
+        })
+    else:
+        query = urlencode({
+            "client_id": cfg.meta_app_id,
+            "redirect_uri": redirect_uri(),
+            "state": state,
+            "scope": ",".join(SCOPES),
+            "response_type": "code",
+            "auth_type": "rerequest",  # asks again for anything the person declined last time
+        })
     return f"{DIALOG_HOST}/{version}/dialog/oauth?{query}"
 
 
@@ -197,11 +208,17 @@ async def exchange_code(cfg: PlatformConfig, code: str) -> str:
 
 async def extend_user_token(cfg: PlatformConfig, user_token: str) -> str:
     """Short-lived login token -> long-lived one (Page tokens made from it do not expire)."""
-    body = await _graph("GET", "oauth/access_token", {
-        "grant_type": "fb_exchange_token", "client_id": cfg.meta_app_id, "client_secret": _secret(cfg),
-        "fb_exchange_token": user_token,
-    })
-    return str(body.get("access_token") or user_token)
+    try:
+        body = await _graph("GET", "oauth/access_token", {
+            "grant_type": "fb_exchange_token", "client_id": cfg.meta_app_id, "client_secret": _secret(cfg),
+            "fb_exchange_token": user_token,
+        })
+        return str(body.get("access_token") or user_token)
+    except MetaError:
+        if (cfg.meta_login_config_id or "").strip():
+            # Business Integration System User tokens returned by config_id logins are already long-lived.
+            return user_token
+        raise
 
 
 async def list_pages(user_token: str) -> List[Dict[str, str]]:

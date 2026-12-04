@@ -40,6 +40,7 @@ superadmin = require_roles("super_admin")
 company_settings = require_permission("settings_manage")
 
 _APP_ID_RE = re.compile(r"^\d{6,20}$")
+_CONFIG_ID_RE = re.compile(r"^\d{6,30}$")
 _APP_SECRET_RE = re.compile(r"^[A-Za-z0-9]{16,64}$")
 _ACCESS_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-|.:]{20,1024}$")
 _COOKIE_PATH = f"{settings.API_V1_STR}/meta"
@@ -50,6 +51,7 @@ class PlatformUpdate(BaseModel):
     app_id: Optional[str] = Field(default=None, max_length=30)
     app_secret: Optional[str] = Field(default=None, max_length=128)
     system_access_token: Optional[str] = Field(default=None, max_length=1024)
+    login_config_id: Optional[str] = Field(default=None, max_length=30)
     graph_version: Optional[str] = Field(default=None, max_length=10)
 
 
@@ -61,6 +63,7 @@ def _platform_view(cfg) -> Dict[str, Any]:
         "app_secret": mask_secret(cfg.meta_app_secret) if cfg else "",
         "has_system_token": bool(cfg and cfg.meta_system_access_token),
         "system_access_token": mask_secret(cfg.meta_system_access_token) if cfg else "",
+        "login_config_id": (cfg.meta_login_config_id or "") if cfg else "",
         "graph_version": cfg.meta_graph_version if cfg else settings.META_GRAPH_API_VERSION,
         "verify_token": (decrypt_str(cfg.meta_verify_token) or "") if cfg else "",
         "webhook_url": meta_service.webhook_url(),
@@ -101,6 +104,13 @@ async def update_platform_settings(payload: PlatformUpdate, ctx: AuthContext = D
         if token != (decrypt_str(cfg.meta_system_access_token) or ""):
             cfg.meta_system_access_token = encrypt_str(token) if token else None
             changed.append("system_access_token")
+    if payload.login_config_id is not None:
+        config_id = payload.login_config_id.strip()
+        if config_id and not _CONFIG_ID_RE.match(config_id):
+            raise HTTPException(status_code=400, detail="The Configuration ID (config_id) must be digits only from Facebook Login for Business.")
+        if config_id != (cfg.meta_login_config_id or ""):
+            cfg.meta_login_config_id = config_id or None
+            changed.append("login_config_id")
     if payload.graph_version is not None:
         version = payload.graph_version.strip()
         if not meta_service.valid_graph_version(version):

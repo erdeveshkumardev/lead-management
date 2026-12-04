@@ -53,6 +53,7 @@ export const MetaPlatformPortal: React.FC = () => {
   const [appId, setAppId] = useState('');
   const [appSecret, setAppSecret] = useState('');
   const [systemToken, setSystemToken] = useState('');
+  const [loginConfigId, setLoginConfigId] = useState('');
   const [version, setVersion] = useState('v25.0');
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -90,6 +91,7 @@ export const MetaPlatformPortal: React.FC = () => {
     setAppId(res.app_id || '');
     setAppSecret(res.app_secret || '');
     setSystemToken(res.system_access_token || '');
+    setLoginConfigId(res.login_config_id || '');
     setVersion(res.graph_version || 'v25.0');
   };
 
@@ -140,6 +142,7 @@ export const MetaPlatformPortal: React.FC = () => {
       app_id: appId.trim(),
       app_secret: appSecret,
       system_access_token: systemToken,
+      login_config_id: loginConfigId.trim(),
       graph_version: version.trim(),
     });
     setSaving(false);
@@ -363,6 +366,22 @@ export const MetaPlatformPortal: React.FC = () => {
                     Stored encrypted. Lets Super Admin fetch name/phone/email from Graph API into `facebook_raw_data` before distributing.
                   </p>
                 </div>
+              </div>
+              <div className="sm:w-1/2">
+                <label className="font-semibold text-slate-700 block mb-1">
+                  Facebook Login Configuration ID <span className="text-slate-400 font-normal">(config_id)</span>
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={loginConfigId}
+                  onChange={(e) => setLoginConfigId(e.target.value)}
+                  placeholder="e.g. 2718411095276150 (from Facebook Login for Business)"
+                  className={inputClass}
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  When set, "Connect with Facebook" sends `config_id` + `override_default_response_type=true` instead of inline scopes.
+                </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button

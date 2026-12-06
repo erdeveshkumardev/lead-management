@@ -44,7 +44,7 @@ Ye Meta ka process hai, CRM ke bahar:
 Review mein kuch din se kuch hafte lag sakte hain.
 
 ## Agar chhote scale par bina review ke chalana ho
-Company apni khud ki Meta app bana ke **Advanced: use your own Meta app (manual set-up)** use kar sakti hai (App Secret + Page Access Token paste). Wo purana tareeka waise hi kaam karta hai.
+Company apni khud ki Meta app bana ke **Advanced: use your own Meta app (manual set-up)** use kar sakti hai (App Secret + Page Access Token paste). Signed webhook ke liye exact Facebook Page ID bhi configure karna zaroori hai. Shared OAuth connection ka Page manual route se import nahi hoga.
 
 ## Common problems
 | Problem | Karan / Hal |
@@ -60,6 +60,6 @@ Company apni khud ki Meta app bana ke **Advanced: use your own Meta app (manual 
 
 ## Security notes
 - App Secret aur Page tokens encrypted store hote hain; kisi ko wapas dikhaye nahi jaate.
-- Super Admin kisi company ka Page token ya leads nahi dekh sakta (platform ka rule).
+- Shared Meta integration ke Super Admin diagnostics mein Page/lead IDs aur processing status milte hain; customer contact details aur Graph payload nahi milte. Retry sirf original authorized Page-company connection ke liye hai. Purane/unmapped records ko naye tenant mein distribute nahi kiya ja sakta.
 - Har notification Meta ke signature (App Secret se) se verify hoti hai.
 - `backend/.env` kisi ko share mat karo (usme SECRET_KEY aur ENCRYPTION_KEYS hain).

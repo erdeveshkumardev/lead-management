@@ -31,12 +31,12 @@ from app.core.deps import INACTIVE_TENANT_STATUSES, get_client_ip
 from app.core.security import constant_time_equals
 from app.models.tenant import IntegrationConfig, Tenant
 from app.services.adapters.base import BaseLeadAdapter
-from app.services.adapters.facebook import FacebookAdapter, extract_leadgen_events
+from app.services.adapters.facebook import FacebookAdapter
 from app.services.adapters.indiamart import IndiaMARTAdapter, extract_indiamart_records
 from app.services.adapters.justdial import JustdialAdapter
 from app.services.adapters.tradeindia import TradeIndiaAdapter
 from app.services.adapters.website import WebsiteAdapter
-from app.services import facebook_raw_service, meta_service
+from app.services import facebook_raw_service, meta_service, meta_authorization
 from app.services.integration_service import process_meta_leadgen
 from app.services.lead_service import process_and_save_lead
 
@@ -208,11 +208,18 @@ async def facebook_webhook(tenant_id: str, request: Request, background_tasks: B
         # genuine Meta delivery: must be signed with the App Secret
         if not _hmac_valid(decrypt_str(cfg.secret_key), raw, signature):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid signature.")
-        events = extract_leadgen_events(payload)
+        events = facebook_raw_service.extract_meta_webhook_events(payload, MAX_RECORDS_PER_CALL)
         page_token = decrypt_str(cfg.api_key)
-        for event in events[:MAX_RECORDS_PER_CALL]:
+        handled = 0
+        for record in events:
+            event = record.get("value") or {}
+            page_id = str(event.get("page_id") or "")
+            if (not record.get("standard_entry") or record.get("field") != "leadgen" or page_id != record.get("entry_id")
+                    or not await meta_authorization.authorized_manual(str(tenant.id), page_id, page_token)):
+                continue
             background_tasks.add_task(process_meta_leadgen, str(tenant.id), page_token, event)
-        return {"status": "success", "received": len(events)}
+            handled += 1
+        return {"status": "success", "received": handled}
 
     # relayed payloads (Zapier / Make / custom connector) authenticate with the company token
     _require_token(cfg, _presented_token(request, token))
@@ -301,15 +308,7 @@ async def website_form_capture(tenant_id: str, request: Request, token: Optional
 # ----------------------------------------------------------------- Meta: one app for every company
 async def _tenant_for_meta_page(page_id: str) -> Optional[Tenant]:
     """The company that connected this Facebook Page through "Connect with Facebook" (if it is still active)."""
-    if not page_id.isdigit():
-        return None
-    candidates = await Tenant.find({"integrations.facebook.account_id": page_id,
-                                    "integrations.facebook.connected_via": "oauth"}).to_list()
-    for tenant in candidates:
-        cfg = tenant.integrations.facebook
-        if cfg.is_enabled and cfg.api_key and (tenant.status or "ACTIVE").upper() not in INACTIVE_TENANT_STATUSES:
-            return tenant
-    return None
+    return await meta_authorization.authorized_page(page_id)
 
 
 @router.get("/meta")
@@ -341,7 +340,6 @@ async def meta_platform_webhook(request: Request, background_tasks: BackgroundTa
     events = facebook_raw_service.extract_meta_webhook_events(payload, MAX_RECORDS_PER_CALL)
     headers_meta = facebook_raw_service.safe_webhook_headers(request)
     source_ip = get_client_ip(request)
-    platform_token = decrypt_str(cfg.meta_system_access_token) if cfg and cfg.meta_system_access_token else None
 
     handled = raw_stored = unmapped = 0
     for event in events:
@@ -350,12 +348,16 @@ async def meta_platform_webhook(request: Request, background_tasks: BackgroundTa
         page_id = str(value.get("page_id") or event.get("entry_id") or "")
         leadgen_id = str(value.get("leadgen_id") or "")
 
-        tenant = await _tenant_for_meta_page(page_id) if field == "leadgen" else None
+        tenant = await _tenant_for_meta_page(page_id) if (field == "leadgen"
+            and event.get("standard_entry") and event.get("entry_id") == page_id
+            and leadgen_id.isdigit()) else None
+        if tenant and not meta_authorization.event_after_connection(tenant, event.get("event_time")):
+            tenant = None
         page_token = decrypt_str(tenant.integrations.facebook.api_key) if tenant else None
-        can_fetch_graph = field == "leadgen" and bool(leadgen_id) and bool(page_token or platform_token)
+        can_fetch_graph = field == "leadgen" and bool(leadgen_id) and bool(page_token)
         initial_fetch_status = (
             "not_fetched" if can_fetch_graph
-            else ("skipped_no_token" if field == "leadgen" else "not_applicable")
+            else ("skipped_unauthorized" if field == "leadgen" else "not_applicable")
         )
 
         raw_doc = await facebook_raw_service.create_raw_record(
@@ -364,29 +366,20 @@ async def meta_platform_webhook(request: Request, background_tasks: BackgroundTa
             webhook_headers=headers_meta,
             source_ip=source_ip,
             graph_fetch_status=initial_fetch_status,
+            tenant=tenant if can_fetch_graph else None,
         )
         raw_stored += 1
 
-        if tenant and page_token and field == "leadgen":
+        if tenant and can_fetch_graph:
             background_tasks.add_task(
                 process_meta_leadgen,
                 str(tenant.id),
                 page_token,
-                value,
+                {**value, "page_id": page_id},
                 raw_record_id=str(raw_doc.id),
                 tenant_name=tenant.company_name,
             )
             handled += 1
-        elif platform_token and field == "leadgen" and leadgen_id:
-            background_tasks.add_task(
-                process_meta_leadgen,
-                None,
-                platform_token,
-                value,
-                raw_record_id=str(raw_doc.id),
-                allow_platform_page_token_exchange=True,
-            )
-            unmapped += 1
         else:
             unmapped += 1
 

@@ -4,14 +4,18 @@ from typing import Any, Dict, List, Optional
 
 from beanie import Document
 from pydantic import Field
+from pymongo import IndexModel
 
 
 class FacebookRawData(Document):
     """
-    Stores every incoming Meta webhook notification (plus full Graph API lead details when fetched)
-    at the Super Admin / platform level so no event is dropped and leads can be distributed to
-    companies later by page_id.
+    Minimal delivery diagnostics, bound to the connection at receipt.
+    Legacy payload fields are retained in the schema for migration only.
     """
+
+    authorized_tenant_id: Optional[str] = None
+    connection_version: Optional[str] = None
+    expires_at: Optional[datetime] = None
 
     # Meta event identifiers
     page_id: Optional[str] = None
@@ -69,6 +73,7 @@ class FacebookRawData(Document):
     class Settings:
         name = "facebook_raw_data"
         indexes = [
+            IndexModel([("expires_at", 1)], expireAfterSeconds=0, name="meta_raw_expiry"),
             [("received_at", -1)],
             [("page_id", 1), ("received_at", -1)],
             [("leadgen_id", 1), ("received_at", -1)],

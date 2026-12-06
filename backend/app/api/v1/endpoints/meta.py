@@ -7,9 +7,11 @@ Meta (Facebook / Instagram) Lead Ads.
                                      "Connect with Facebook": sign in, choose a Page, done.
   Facebook     : /meta/callback      where Facebook sends the person back after the sign-in.
 
-The platform administrator never sees a company's Page token or its leads (same rule as the rest of the platform).
+Shared integration diagnostics expose delivery metadata only; Page tokens and lead payloads are not exposed.
 """
 import logging
+from uuid import uuid4
+from pymongo.errors import DuplicateKeyError
 import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
@@ -313,11 +315,16 @@ async def connect_select(payload: SelectPageRequest, ctx: AuthContext = Depends(
     fb.account_id = page["id"]
     fb.page_name = page["name"]
     fb.connected_via = "oauth"
+    fb.connection_id = uuid4().hex
     fb.status = "Connected"
     fb.last_sync_at = datetime.utcnow()
     fb.last_sync_status = "Page connected"
     tenant.updated_at = datetime.utcnow()
-    await tenant.save()
+    try:
+        await tenant.save()
+    except DuplicateKeyError:
+        # Do not unsubscribe: a concurrent winning connection owns the subscription.
+        raise HTTPException(status_code=409, detail="This Facebook Page is already connected to another company.")
     await pending.delete()
     await audit("meta.page_connected", ctx=ctx, entity_type="tenant", entity_id=tenant_id,
                 details={"page_id": page["id"], "page_name": page["name"]})
@@ -340,6 +347,8 @@ async def disconnect(ctx: AuthContext = Depends(company_settings)):
     fb.account_id = None
     fb.page_name = None
     fb.connected_via = None
+    fb.connection_id = None
+    fb.is_enabled = False
     fb.status = "Not Configured"
     fb.last_sync_status = "Page disconnected"
     tenant.updated_at = datetime.utcnow()

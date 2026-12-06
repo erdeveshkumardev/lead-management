@@ -91,6 +91,8 @@ export const PrivacyPolicyPage: React.FC = () => {
           </p>
         </section>
 
+        <p className="text-sm text-slate-300 leading-relaxed">For the shared Meta integration, lead submissions are retrieved only for the company workspace that authorized the Facebook Page. Platform administrators can view limited delivery diagnostics, not contact details or full Graph API payloads in the integration monitoring interface. Unmapped notifications are not enriched with customer details. Diagnostic records expire after 7 days for unmapped events and 30 days for authorized events. These periods apply to diagnostics, not CRM leads.</p>
+
         <section className="space-y-2">
           <h2 className="text-base font-bold text-white border-b border-slate-800 pb-1.5">5. Data Sharing</h2>
           <p className="text-sm text-slate-300 leading-relaxed">
@@ -105,7 +107,7 @@ export const PrivacyPolicyPage: React.FC = () => {
             <li>
               <strong>Disconnecting Meta / Facebook:</strong> A company administrator can disconnect their Facebook Page
               at any time from <strong>Settings &rarr; Integrations &rarr; Disconnect</strong>. Doing so immediately
-              removes the stored Page access token and stops receiving new Meta leads.
+              removes the stored Page access token and stops new imports through that connection. Previously imported leads are not deleted by disconnecting.
             </li>
             <li>
               <strong>Account &amp; Lead Data Deletion:</strong> Users or company administrators may request deactivation

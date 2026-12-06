@@ -20,6 +20,7 @@ const inputClass =
   'w-full border border-slate-200 rounded-xl px-3 py-2 text-slate-800 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500';
 
 const DIST_BADGES: Record<string, string> = {
+  quarantined: 'bg-slate-100 text-slate-600 border-slate-200',
   pending: 'bg-amber-50 text-amber-700 border-amber-200',
   distributed: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   auto_distributed: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -29,6 +30,7 @@ const DIST_BADGES: Record<string, string> = {
 
 const GRAPH_BADGES: Record<string, string> = {
   fetched: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  skipped_unauthorized: 'bg-slate-100 text-slate-600 border-slate-200',
   skipped_no_token: 'bg-slate-100 text-slate-600 border-slate-200',
   not_fetched: 'bg-amber-50 text-amber-700 border-amber-200',
   failed: 'bg-rose-50 text-rose-700 border-rose-200',
@@ -44,7 +46,7 @@ const formatDateTime = (iso?: string | null) => {
 /**
  * Platform administrator:
  * 1) Configure the ONE Meta developer app + optional System Access Token.
- * 2) Inspect Super-Admin `facebook_raw_data` webhook captures and distribute them to companies by page_id.
+ * 2) Inspect minimal webhook diagnostics and retry only the original authorized company connection.
  */
 export const MetaPlatformPortal: React.FC = () => {
   const [tab, setTab] = useState<'setup' | 'raw'>('setup');
@@ -70,12 +72,12 @@ export const MetaPlatformPortal: React.FC = () => {
     summary: { total: 0, pending: 0, distributed: 0, failed: 0, fetched: 0 },
     pages: [],
   });
-  const [companies, setCompanies] = useState<any[]>([]);
   const [statusFilter, setStatusFilter] = useState('');
   const [pageFilter, setPageFilter] = useState('');
   const [searchFilter, setSearchFilter] = useState('');
   const [distPageId, setDistPageId] = useState('');
-  const [distTenantId, setDistTenantId] = useState('');
+  const distOwner = rawData.pages.find((p: any) => p.page_id === distPageId);
+  const distTenantId = distOwner?.connected_tenant_id || '';
   const [distAutoAssign, setDistAutoAssign] = useState(false);
   const [distributing, setDistributing] = useState(false);
   const [fetchingId, setFetchingId] = useState<string | null>(null);
@@ -104,6 +106,7 @@ export const MetaPlatformPortal: React.FC = () => {
       limit: 50,
     });
     setRawLoading(false);
+    if (isApiError(res)) { flash('error', apiMessage(res, 'Unable to load integration diagnostics.')); return; }
     setRawData(res);
     setDistPageId((prev) => {
       if (prev) return prev;
@@ -113,10 +116,9 @@ export const MetaPlatformPortal: React.FC = () => {
   }, [statusFilter, pageFilter, searchFilter]);
 
   const load = useCallback(async () => {
-    const [metaRes, compRes] = await Promise.all([api.getMetaPlatform(), api.getSuperAdminCompanies()]);
+    const metaRes = await api.getMetaPlatform();
     if (isApiError(metaRes)) flash('error', apiMessage(metaRes, 'The Meta settings could not be loaded.'));
     else apply(metaRes);
-    setCompanies(Array.isArray(compRes) ? compRes : []);
     setLoading(false);
   }, []);
 
@@ -189,13 +191,14 @@ export const MetaPlatformPortal: React.FC = () => {
   };
 
   const handleDistribute = async (opts: { pageId?: string; rawIds?: string[] }) => {
-    if (!distTenantId) {
+    const target = opts.rawIds?.length ? rawData.items.find((r) => r.id === opts.rawIds?.[0])?.authorized_tenant_id : distTenantId;
+    if (!target) {
       flash('error', 'Please select a target Company first before distributing.');
       return;
     }
     setDistributing(true);
     const res = await api.distributeFacebookRaw({
-      tenant_id: distTenantId,
+      tenant_id: target,
       page_id: opts.pageId,
       raw_ids: opts.rawIds,
       auto_assign: distAutoAssign,
@@ -360,10 +363,10 @@ export const MetaPlatformPortal: React.FC = () => {
                   <SecretInput
                     value={systemToken}
                     onChange={setSystemToken}
-                    placeholder="EAAB... (to auto-fetch lead details without a company connected)"
+                    placeholder="Legacy setting (not used for lead retrieval)"
                   />
                   <p className="text-[10px] text-slate-400 mt-1">
-                    Stored encrypted. Lets Super Admin fetch name/phone/email from Graph API into `facebook_raw_data` before distributing.
+                    Legacy setting retained for compatibility. Lead retrieval uses only the authorized company Page token. Clear this token if not needed.
                   </p>
                 </div>
               </div>
@@ -464,9 +467,9 @@ export const MetaPlatformPortal: React.FC = () => {
           <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="font-bold text-sm text-slate-900">Page-Wise Distribution to Company</h3>
+                <h3 className="font-bold text-sm text-slate-900">Page-Wise Authorized Retry</h3>
                 <p className="text-[11px] text-slate-400">
-                  Pick a Facebook Page ID captured in `facebook_raw_data` and distribute its pending leads into any Company.
+                  Retry pending or failed imports only for the original authorized Page connection. Customer details remain in the company CRM.
                 </p>
               </div>
             </div>
@@ -485,16 +488,7 @@ export const MetaPlatformPortal: React.FC = () => {
               </div>
               <div>
                 <label className="font-semibold text-slate-700 block mb-1">Target Company</label>
-                <select value={distTenantId} onChange={(e) => setDistTenantId(e.target.value)} className={inputClass}>
-                  <option value="">-- Select Company --</option>
-                  {companies
-                    .filter((c) => (c.status || '').toUpperCase() !== 'SUSPENDED')
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.company_name} ({c.status})
-                      </option>
-                    ))}
-                </select>
+                <div className={inputClass}>{distOwner?.connected_company_name || 'No authorized company'}</div>
               </div>
               <label className="flex items-center gap-2 text-xs text-slate-700 font-medium pb-2">
                 <input
@@ -511,7 +505,7 @@ export const MetaPlatformPortal: React.FC = () => {
                 onClick={() => handleDistribute({ pageId: distPageId })}
                 className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold disabled:opacity-50"
               >
-                <Send className="h-4 w-4" /> {distributing ? 'Distributing...' : 'Distribute by Page ID'}
+                <Send className="h-4 w-4" /> {distributing ? 'Distributing...' : 'Retry by Page ID'}
               </button>
             </div>
           </div>
@@ -524,7 +518,7 @@ export const MetaPlatformPortal: React.FC = () => {
                   value={searchFilter}
                   onChange={(e) => setSearchFilter(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && loadRaw()}
-                  placeholder="Search page_id, leadgen_id, name, phone, email..."
+                  placeholder="Search Page ID, Lead ID, Form ID..."
                   className={`${inputClass} max-w-xs`}
                 />
                 <select
@@ -556,6 +550,7 @@ export const MetaPlatformPortal: React.FC = () => {
                   <option value="auto_distributed">Auto-Distributed</option>
                   <option value="duplicate">Duplicate</option>
                   <option value="failed">Failed</option>
+                  <option value="quarantined">Quarantined</option>
                 </select>
               </div>
               <button
@@ -574,7 +569,7 @@ export const MetaPlatformPortal: React.FC = () => {
                   <tr className="border-b border-slate-100 text-[10px] uppercase tracking-wider text-slate-400">
                     <th className="py-2.5 pr-3">Received</th>
                     <th className="py-2.5 pr-3">Meta IDs</th>
-                    <th className="py-2.5 pr-3">Lead / Graph Details</th>
+                    <th className="py-2.5 pr-3">Privacy</th>
                     <th className="py-2.5 pr-3">Graph Status</th>
                     <th className="py-2.5 pr-3">Distribution</th>
                     <th className="py-2.5 text-right">Actions</th>
@@ -584,7 +579,7 @@ export const MetaPlatformPortal: React.FC = () => {
                   {rawData.items.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-slate-400">
-                        No records in `facebook_raw_data` yet. Send a test webhook from Meta Dashboard or Postman.
+                        No diagnostics yet. Generate a test lead using the Meta Lead Ads Testing Tool.
                       </td>
                     </tr>
                   ) : (
@@ -606,11 +601,7 @@ export const MetaPlatformPortal: React.FC = () => {
                           )}
                         </td>
                         <td className="py-3 pr-3">
-                          <div className="font-semibold text-slate-800">{item.full_name || '—'}</div>
-                          <div className="text-[11px] text-slate-600">{item.phone || item.email || 'No contact fetched yet'}</div>
-                          {item.campaign_name && (
-                            <div className="text-[10px] text-indigo-600 mt-0.5">Campaign: {item.campaign_name}</div>
-                          )}
+                          <div className="text-[11px] text-slate-600">Customer data restricted</div>
                         </td>
                         <td className="py-3 pr-3">
                           <span
@@ -649,27 +640,27 @@ export const MetaPlatformPortal: React.FC = () => {
                             onClick={() => setInspectRecord(item)}
                             className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold text-[11px] hover:bg-slate-50 inline-flex items-center gap-1"
                           >
-                            <Eye className="h-3 w-3" /> Raw JSON
+                            <Eye className="h-3 w-3" /> Diagnostics
                           </button>
-                          {item.leadgen_id && (
+                          {item.authorized_tenant_id && item.leadgen_id && ['pending', 'failed'].includes(item.distribution_status) && (
                             <button
                               type="button"
                               disabled={fetchingId === item.id}
                               onClick={() => handleFetchGraph(item.id)}
                               className="px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 font-semibold text-[11px] hover:bg-blue-100 disabled:opacity-50"
                             >
-                              {fetchingId === item.id ? 'Fetching...' : 'Fetch Graph'}
+                              {fetchingId === item.id ? 'Fetching...' : 'Retry import'}
                             </button>
                           )}
-                          {(item.distribution_status === 'pending' || item.distribution_status === 'failed') && (
+                          {item.authorized_tenant_id && (item.distribution_status === 'pending' || item.distribution_status === 'failed') && (
                             <button
                               type="button"
-                              disabled={distributing || !distTenantId}
-                              title={distTenantId ? 'Distribute to selected Target Company above' : 'Select a Target Company above first'}
+                              disabled={distributing}
+                              title="Retry only to the original authorized company"
                               onClick={() => handleDistribute({ rawIds: [item.id] })}
                               className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold text-[11px] hover:bg-indigo-700 disabled:opacity-40"
                             >
-                              Distribute
+                              Retry
                             </button>
                           )}
                         </td>
@@ -688,7 +679,7 @@ export const MetaPlatformPortal: React.FC = () => {
           <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[85vh] flex flex-col border border-slate-200 shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
               <div>
-                <h4 className="font-bold text-sm text-slate-900">Meta Raw Payload Details (`facebook_raw_data`)</h4>
+                <h4 className="font-bold text-sm text-slate-900">Meta Integration Diagnostics</h4>
                 <p className="text-[11px] text-slate-400 font-mono">
                   ID: {inspectRecord.id} | Page: {inspectRecord.page_id || '—'} | Leadgen: {inspectRecord.leadgen_id || '—'}
                 </p>
@@ -703,30 +694,17 @@ export const MetaPlatformPortal: React.FC = () => {
             </div>
             <div className="p-6 overflow-y-auto space-y-4 text-xs">
               <div>
-                <p className="font-bold text-slate-700 mb-1">1. Webhook Payload (`raw_webhook_payload`)</p>
-                <pre className="bg-slate-950 text-emerald-300 rounded-2xl p-3.5 text-[11px] overflow-x-auto">
-                  {JSON.stringify(inspectRecord.raw_webhook_payload, null, 2)}
-                </pre>
-              </div>
-              <div>
-                <p className="font-bold text-slate-700 mb-1">2. Graph API Lead Payload (`raw_graph_payload`)</p>
-                <pre className="bg-slate-950 text-sky-300 rounded-2xl p-3.5 text-[11px] overflow-x-auto">
-                  {inspectRecord.raw_graph_payload
-                    ? JSON.stringify(inspectRecord.raw_graph_payload, null, 2)
-                    : 'Not fetched from Meta Graph API yet.'}
-                </pre>
-              </div>
-              <div>
-                <p className="font-bold text-slate-700 mb-1">3. Webhook Headers &amp; Metadata</p>
+                <p className="font-bold text-slate-700 mb-1">Delivery metadata</p>
                 <pre className="bg-slate-100 text-slate-800 rounded-2xl p-3.5 text-[11px] overflow-x-auto">
                   {JSON.stringify(
                     {
                       signature_verified: inspectRecord.signature_verified,
-                      source_ip: inspectRecord.source_ip,
-                      webhook_headers: inspectRecord.webhook_headers,
+                      authorized_tenant_id: inspectRecord.authorized_tenant_id,
+                      graph_fetch_status: inspectRecord.graph_fetch_status,
                       distribution_status: inspectRecord.distribution_status,
                       distributed_company_name: inspectRecord.distributed_company_name,
-                      distributed_lead_id: inspectRecord.distributed_lead_id,
+                      received_at: inspectRecord.received_at,
+                      expires_at: inspectRecord.expires_at,
                     },
                     null,
                     2,

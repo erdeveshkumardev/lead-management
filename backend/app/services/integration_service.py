@@ -59,77 +59,88 @@ async def fetch_meta_lead(leadgen_id: str, page_access_token: str) -> Optional[D
     return None
 
 
-async def process_meta_leadgen(
-    tenant_id: Optional[str],
-    page_access_token: Optional[str],
-    event: Dict[str, Any],
-    *,
-    raw_record_id: Optional[str] = None,
-    tenant_name: Optional[str] = None,
-    allow_platform_page_token_exchange: bool = False,
-) -> None:
-    """Background task: fetch the full lead from Graph API, update facebook_raw_data, and ingest if mapped to a company."""
+async def ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_name=None,
+                                       actor_email=None, auto_assign=False):
+    from app.services import meta_authorization
+    tenant = await meta_authorization.authorized_raw(raw, tenant_id)
+    if not tenant:
+        return "failed", None, "Original Page connection is not authorized."
+    from app.services.facebook_raw_service import clear_raw_payloads
+    clear_raw_payloads(raw)
+    try:
+        lead_obj = await fetch_meta_lead(raw.leadgen_id or "", decrypt_str(tenant.integrations.facebook.api_key))
+        if not lead_obj:
+            raise ValueError("Graph lead fetch failed")
+        if str(lead_obj.get("id")) != raw.leadgen_id:
+            raise ValueError("Lead ID mismatch")
+        if lead_obj.get("page_id") and str(lead_obj["page_id"]) != raw.page_id:
+            raise ValueError("Page ID mismatch")
+        if raw.form_id and lead_obj.get("form_id") and str(lead_obj["form_id"]) != raw.form_id:
+            raise ValueError("Form ID mismatch")
+        if lead_obj.get("created_time"):
+            created_at = datetime.fromisoformat(str(lead_obj["created_time"]).replace("Z", "+00:00"))
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            if not meta_authorization.event_after_connection(tenant, int(created_at.timestamp())):
+                raise ValueError("Lead predates this Page connection")
+        tenant = await meta_authorization.authorized_raw(raw, tenant_id)
+        if not tenant:
+            raise ValueError("Connection changed during fetch")
+        lead_obj["page_id"] = raw.page_id
+        lead_obj.setdefault("form_id", raw.form_id)
+        lead_obj.setdefault("ad_id", raw.ad_id)
+        lead, is_dup = await process_and_save_lead(FacebookAdapter().parse_payload(lead_obj, tenant_id),
+            actor_id=actor_id, actor_name=actor_name or "Meta integration", auto_assign=auto_assign)
+        raw.graph_fetch_status = "fetched"
+        raw.graph_fetch_error = None
+        raw.graph_fetched_at = datetime.utcnow()
+        raw.distribution_status = "duplicate" if is_dup else ("distributed" if actor_id else "auto_distributed")
+        raw.distributed_tenant_id = tenant_id
+        raw.distributed_company_name = tenant.company_name
+        raw.distributed_lead_id = str(lead.id)
+        raw.distributed_at = datetime.utcnow()
+        raw.distributed_by = actor_email or "SYSTEM_AUTO"
+        raw.updated_at = datetime.utcnow()
+        await raw.save()
+        return ("duplicate" if is_dup else "created"), str(lead.id), "Lead imported into its authorized workspace."
+    except Exception:
+        logger.warning("Meta import failed (tenant=%s)", tenant_id)
+        raw.graph_fetch_status = "failed"
+        raw.graph_fetch_error = "Lead import failed."
+        raw.distribution_status = "failed"
+        raw.updated_at = datetime.utcnow()
+        await raw.save()
+        return "failed", None, "Lead import failed. Check Page connection and permissions."
+
+
+async def process_meta_leadgen(tenant_id, page_access_token, event, *, raw_record_id=None,
+                               tenant_name=None):
     from app.core.database import get_document_by_id
     from app.models.facebook_raw_data import FacebookRawData
-    from app.services.facebook_raw_service import apply_graph_lead_to_raw, resolve_page_token_from_user_token
-
-    raw = await get_document_by_id(FacebookRawData, raw_record_id) if raw_record_id else None
-    leadgen_id = str(event.get("leadgen_id") or "")
-    if not leadgen_id or not page_access_token:
-        logger.warning("Meta leadgen event skipped: missing leadgen_id or Access Token (tenant=%s)", tenant_id)
-        if raw:
-            raw.graph_fetch_status = "skipped_no_token"
-            raw.graph_fetch_error = "Missing leadgen_id or Meta Access Token."
-            raw.updated_at = datetime.utcnow()
-            await raw.save()
+    from app.services import meta_authorization
+    if not tenant_id:
         return
-    try:
-        lead_obj = await fetch_meta_lead(leadgen_id, page_access_token)
-        if not lead_obj and allow_platform_page_token_exchange:
-            page_id = str(event.get("page_id") or (raw.page_id if raw else "") or "")
-            exchanged = await resolve_page_token_from_user_token(page_id, page_access_token)
-            if exchanged and exchanged != page_access_token:
-                lead_obj = await fetch_meta_lead(leadgen_id, exchanged)
-
-        if not lead_obj:
-            if raw:
-                raw.graph_fetch_status = "failed"
-                raw.graph_fetch_error = get_last_meta_fetch_error() or "Meta Graph API returned no lead details."
-                raw.updated_at = datetime.utcnow()
-                await raw.save()
-            return
-
-        lead_obj.setdefault("form_id", event.get("form_id"))
-        lead_obj.setdefault("ad_id", event.get("ad_id"))
-        lead_obj.setdefault("page_id", event.get("page_id"))
+    if raw_record_id:
+        raw = await get_document_by_id(FacebookRawData, raw_record_id)
         if raw:
-            apply_graph_lead_to_raw(raw, lead_obj)
-
-        if tenant_id:
-            dto = FacebookAdapter().parse_payload(lead_obj, tenant_id)
-            lead, is_dup = await process_and_save_lead(dto)
-            if raw:
-                raw.distribution_status = "duplicate" if is_dup else "auto_distributed"
-                raw.distributed_tenant_id = tenant_id
-                raw.distributed_company_name = tenant_name
-                raw.distributed_lead_id = str(lead.id)
-                raw.distributed_at = datetime.utcnow()
-                raw.distributed_by = "SYSTEM_AUTO"
-                raw.distribution_note = (
-                    f"Auto-merged as duplicate inquiry in {tenant_name or tenant_id}"
-                    if is_dup else f"Auto-distributed via Page connection to {tenant_name or tenant_id}"
-                )
-
-        if raw:
-            raw.updated_at = datetime.utcnow()
-            await raw.save()
-    except Exception as exc:
-        logger.exception("Failed to process Meta leadgen event (tenant=%s)", tenant_id)
-        if raw:
-            raw.graph_fetch_status = "failed"
-            raw.graph_fetch_error = str(exc)[:300]
-            raw.updated_at = datetime.utcnow()
-            await raw.save()
+            await ingest_authorized_meta_event(raw, tenant_id)
+        return
+    # Legacy company-specific signed webhook: explicit Page ID + company token.
+    page_id = str(event.get("page_id") or "")
+    if not await meta_authorization.authorized_manual(tenant_id, page_id, page_access_token):
+        return
+    leadgen_id = str(event.get("leadgen_id") or "")
+    lead_obj = await fetch_meta_lead(leadgen_id, page_access_token)
+    if not lead_obj or str(lead_obj.get("id")) != leadgen_id:
+        return
+    if lead_obj.get("page_id") and str(lead_obj["page_id"]) != page_id:
+        return
+    if not await meta_authorization.authorized_manual(tenant_id, page_id, page_access_token):
+        return
+    lead_obj["page_id"] = page_id
+    lead_obj.setdefault("form_id", event.get("form_id"))
+    lead_obj.setdefault("ad_id", event.get("ad_id"))
+    await process_and_save_lead(FacebookAdapter().parse_payload(lead_obj, tenant_id))
 
 
 def _indiamart_time(dt: datetime) -> str:

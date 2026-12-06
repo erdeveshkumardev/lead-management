@@ -59,6 +59,7 @@ class IntegrationConfig(BaseModel):
     allowed_domains: List[str] = Field(default_factory=list)
     page_name: Optional[str] = None  # Meta: name of the connected Facebook Page
     connected_via: Optional[str] = None  # Meta: "oauth" (Connect with Facebook) or "manual" (pasted tokens)
+    connection_id: Optional[str] = None  # server-generated Meta connection generation
     auto_sync: bool = True
     last_sync_at: Optional[datetime] = None
     last_sync_status: Optional[str] = None
@@ -191,3 +192,4 @@ class Tenant(Document):
     class Settings:
         name = "tenants"
         indexes = [[("slug", 1)]]
+        # The partial unique Page index is installed explicitly in app.core.database.

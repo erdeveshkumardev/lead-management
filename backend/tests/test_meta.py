@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
 from app.core.crypto import decrypt_str, is_encrypted
@@ -198,19 +199,14 @@ async def test_shared_meta_webhook_routes_each_page_to_its_company(world, client
 
     async def fake_fetch(leadgen_id, token):
         fetched.append((leadgen_id, token))
-        return {"id": leadgen_id, "created_time": "2026-11-28T05:00:00+0000", "campaign_name": "Diwali Sale", "field_data": [
+        return {"id": leadgen_id, "created_time": datetime.now(timezone.utc).isoformat(), "campaign_name": "Diwali Sale", "field_data": [
             {"name": "full_name", "values": ["Meera Shah"]}, {"name": "phone_number", "values": ["+919898077665"]},
             {"name": "email", "values": ["meera@shah.example"]}]}
 
     monkeypatch.setattr("app.services.integration_service.fetch_meta_lead", fake_fetch)
 
-    async def no_page_exchange(page_id, token):
-        return None
-
-    monkeypatch.setattr("app.services.facebook_raw_service.resolve_page_token_from_user_token", no_page_exchange)
-
     def event(page_id, leadgen_id="555111"):
-        return json.dumps({"object": "page", "entry": [{"id": page_id, "time": 1, "changes": [
+        return json.dumps({"object": "page", "entry": [{"id": page_id, "time": int(datetime.now(timezone.utc).timestamp()), "changes": [
             {"field": "leadgen", "value": {"leadgen_id": leadgen_id, "form_id": "77", "page_id": page_id}}]}]}).encode()
 
     def sign(raw, secret=APP_SECRET):
@@ -254,119 +250,81 @@ def test_redirect_uri_strips_accidental_env_whitespace(monkeypatch):
     assert meta_service.webhook_url() == "https://leadcrm.wagorbit.com/api/v1/webhooks/meta"
 
 
-async def test_webhook_stores_unmapped_events_in_facebook_raw_data_and_super_admin_distributes_by_page_id(world, client, monkeypatch):
+async def test_unmapped_events_are_quarantined_even_with_platform_token(world, client, monkeypatch):
     FakeMeta(monkeypatch)
     root_client, root = await platform_admin()
     await configure_platform(root_client, root)
-
-    # Company admin cannot access Super Admin raw data endpoints
-    assert (await world.admin_a.get("/api/v1/super-admin/facebook-raw")).status_code == 403
-
-    # Save optional Super Admin System Access Token (stored encrypted, returned masked)
-    sys_token = "EAAB_SYSTEM_TEST_TOKEN_1234567890"
-    saved = await root_client.put("/api/v1/meta/platform", headers=root, json={"system_access_token": sys_token})
-    assert saved.status_code == 200 and saved.json()["has_system_token"] is True
-    assert sys_token not in json.dumps(saved.json())
-    assert decrypt_str((await PlatformConfig.find_one({"key": "meta"})).meta_system_access_token) == sys_token
+    saved = await root_client.put("/api/v1/meta/platform", headers=root,
+                                  json={"system_access_token": "EAAB_SYSTEM_TEST_TOKEN_1234567890"})
+    assert saved.status_code == 200
+    fetched = []
 
     async def fake_fetch(leadgen_id, token):
-        if leadgen_id == "888001":
-            return {
-                "id": "888001",
-                "created_time": "2026-12-04T15:00:00+0000",
-                "campaign_name": "Winter Expo",
-                "ad_name": "Carousel 1",
-                "platform": "fb",
-                "field_data": [
-                    {"name": "full_name", "values": ["Aarav Patel"]},
-                    {"name": "phone_number", "values": ["+919876501234"]},
-                    {"name": "email", "values": ["aarav@patel.example"]},
-                ],
-            }
+        fetched.append((leadgen_id, token))
         return None
 
     monkeypatch.setattr("app.services.integration_service.fetch_meta_lead", fake_fetch)
+    payload = {"object": "page", "entry": [{"id": "777001", "changes": [{"field": "leadgen",
+        "value": {"leadgen_id": "888001", "form_id": "555", "page_id": "777001", "email": "private@example.com"}}]}]}
+    body = json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json", "X-Hub-Signature-256": "sha256=" + hmac.new(APP_SECRET.encode(), body, hashlib.sha256).hexdigest()}
+    result = await client.post("/api/v1/webhooks/meta", content=body, headers=headers)
+    assert result.status_code == 200 and result.json()["received"] == 0
+    raw = await FacebookRawData.find_one({"leadgen_id": "888001"})
+    assert raw.distribution_status == "quarantined" and raw.graph_fetch_status == "skipped_unauthorized"
+    assert not raw.raw_webhook_payload and not raw.raw_change_value and raw.full_name is None
+    assert raw.authorized_tenant_id is None and raw.expires_at is not None
+    assert (await world.admin_a.get("/api/v1/super-admin/facebook-raw")).status_code == 403
+    detail = await root_client.get(f"/api/v1/super-admin/facebook-raw/{raw.id}", headers=root)
+    assert "private@example.com" not in detail.text
+    assert (await root_client.post(f"/api/v1/super-admin/facebook-raw/{raw.id}/fetch", headers=root)).status_code == 403
+    assert (await root_client.post("/api/v1/super-admin/facebook-raw/distribute", headers=root,
+        json={"tenant_id": str(world.tenant_b.id), "page_id": "777001"})).status_code == 403
+    assert fetched == [] and await Lead.find({}).count() == 0
 
-    async def no_page_exchange(page_id, token):
-        return None
 
-    monkeypatch.setattr("app.services.facebook_raw_service.resolve_page_token_from_user_token", no_page_exchange)
+async def test_authorized_retry_cannot_cross_tenants_or_connection_generations(world, client, monkeypatch):
+    FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    assert (await connect_page(world.admin_a, "1001")).status_code == 200
+    from app.services.meta_authorization import connection_version
+    tenant = await Tenant.get(world.tenant_a.id)
+    raw = FacebookRawData(page_id="1001", leadgen_id="888001", form_id="555",
+        authorized_tenant_id=str(tenant.id), connection_version=connection_version(tenant), event_time=int(datetime.now(timezone.utc).timestamp()),
+        distribution_status="failed", raw_graph_payload={"email": "legacy@example.com"},
+        full_name="Private Person", email="legacy@example.com")
+    await raw.insert()
+    fetched = []
 
-    def sign(raw):
-        return {
-            "Content-Type": "application/json",
-            "X-Hub-Signature-256": "sha256=" + hmac.new(APP_SECRET.encode(), raw, hashlib.sha256).hexdigest(),
-        }
+    async def fake_fetch(leadgen_id, token):
+        fetched.append((leadgen_id, token))
+        return {"id": leadgen_id, "field_data": [{"name": "full_name", "values": ["Demo Customer"]},
+                {"name": "email", "values": ["demo@example.com"]}]}
 
-    # 1. Unmapped Page real webhook (no company connected yet -> saved at Super Admin level in facebook_raw_data)
-    real_payload = json.dumps({
-        "object": "page",
-        "entry": [{
-            "id": "777001",
-            "time": 1796405431,
-            "changes": [{
-                "field": "leadgen",
-                "value": {"leadgen_id": "888001", "form_id": "555", "ad_id": "333", "page_id": "777001", "adgroup_id": "222"},
-            }],
-        }],
-    }).encode()
-    res1 = await client.post("/api/v1/webhooks/meta", content=real_payload, headers=sign(real_payload))
-    assert res1.status_code == 200 and res1.json()["received"] == 0 and res1.json()["raw_stored"] == 1
-    assert await Lead.find({}).count() == 0  # not distributed to any company yet
-
-    # 2. Sample modal JSON format (like Meta Webhooks UI modal test) is also captured in facebook_raw_data
-    sample_payload = json.dumps({
-        "sample": {
-            "field": "leadgen",
-            "value": {
-                "ad_id": "444444444",
-                "form_id": "444444444444",
-                "leadgen_id": "444444444444",
-                "created_time": 1796405431,
-                "page_id": "444444444444",
-                "adgroup_id": "444444444444",
-            },
-        }
-    }).encode()
-    res2 = await client.post("/api/v1/webhooks/meta", content=sample_payload, headers=sign(sample_payload))
-    assert res2.status_code == 200 and res2.json()["raw_stored"] == 1
-
-    # Super Admin lists facebook_raw_data and page summary
-    listing = (await root_client.get("/api/v1/super-admin/facebook-raw", headers=root)).json()
-    assert listing["summary"]["total"] == 2 and listing["summary"]["pending"] == 2
-    assert {p["page_id"] for p in listing["pages"]} == {"777001", "444444444444"}
-
-    raw_real = await FacebookRawData.find_one({"leadgen_id": "888001"})
-    assert raw_real is not None
-    assert raw_real.graph_fetch_status == "fetched" and raw_real.full_name == "Aarav Patel"
-    assert raw_real.phone == "+919876501234" and raw_real.campaign_name == "Winter Expo"
-    assert raw_real.distribution_status == "pending" and raw_real.distributed_tenant_id is None
-
-    # Super Admin distributes Page 777001 leads to Company B
-    dist = await root_client.post(
-        "/api/v1/super-admin/facebook-raw/distribute",
-        headers=root,
-        json={"tenant_id": str(world.tenant_b.id), "page_id": "777001"},
-    )
-    assert dist.status_code == 200, dist.text
-    assert dist.json()["created"] == 1 and dist.json()["failed"] == 0
-
-    lead = await Lead.find_one({"tenant_id": str(world.tenant_b.id)})
-    assert lead is not None and lead.source == "facebook" and lead.full_name == "Aarav Patel"
-    assert lead.phone == "9876501234" and lead.source_lead_id == "888001"
-
-    updated_raw = await FacebookRawData.get(raw_real.id)
-    assert updated_raw.distribution_status == "distributed"
-    assert updated_raw.distributed_tenant_id == str(world.tenant_b.id)
-    assert updated_raw.distributed_lead_id == str(lead.id)
-
-    # Dummy sample 444444444444 cannot create a real CRM lead because it has no phone/email
-    bad_dist = await root_client.post(
-        "/api/v1/super-admin/facebook-raw/distribute",
-        headers=root,
-        json={"tenant_id": str(world.tenant_b.id), "page_id": "444444444444"},
-    )
-    assert bad_dist.status_code == 200 and bad_dist.json()["created"] == 0 and bad_dist.json()["failed"] == 1
+    monkeypatch.setattr("app.services.integration_service.fetch_meta_lead", fake_fetch)
+    url = "/api/v1/super-admin/facebook-raw"
+    detail = await root_client.get(f"{url}/{raw.id}", headers=root)
+    assert "legacy@example.com" not in detail.text and "raw_graph_payload" not in detail.json()["item"]
+    listing = await root_client.get(url, headers=root, params={"search": "legacy@example.com"})
+    assert listing.json()["total"] == 0
+    wrong = await root_client.post(f"{url}/distribute", headers=root,
+        json={"tenant_id": str(world.tenant_b.id), "raw_ids": [str(raw.id)]})
+    assert wrong.status_code == 403 and fetched == []
+    custom = await root_client.post(f"{url}/{raw.id}/fetch", headers=root, json={"access_token": "other-token"})
+    assert custom.status_code == 400 and fetched == []
+    ok = await root_client.post(f"{url}/{raw.id}/fetch", headers=root)
+    assert ok.status_code == 200 and ok.json()["fetched"] is True
+    assert fetched == [("888001", "PAGE-TOKEN-1")]
+    assert await Lead.find({"tenant_id": str(tenant.id)}).count() == 1
+    assert await Lead.find({"tenant_id": str(world.tenant_b.id)}).count() == 0
+    stale = FacebookRawData(page_id="1001", leadgen_id="888002", authorized_tenant_id=str(tenant.id),
+        connection_version=connection_version(tenant), event_time=int(datetime.now(timezone.utc).timestamp()), distribution_status="failed")
+    await stale.insert()
+    assert (await world.admin_a.post("/api/v1/meta/disconnect")).status_code == 200
+    assert (await connect_page(world.admin_b, "1001")).status_code == 200
+    assert (await root_client.post(f"{url}/{stale.id}/fetch", headers=root)).status_code == 403
+    assert len(fetched) == 1
 
 
 async def test_facebook_login_for_business_config_id_oauth_url(world, monkeypatch):
@@ -394,3 +352,26 @@ async def test_facebook_login_for_business_config_id_oauth_url(world, monkeypatc
     # End-to-end callback + connect still works cleanly with config_id enabled
     chosen = await connect_page(world.admin_a, "1001")
     assert chosen.status_code == 200 and chosen.json()["connected"] is True
+
+
+async def test_meta_page_unique_index_allows_unconnected_companies_and_blocks_duplicates(db):
+    import pytest
+    from pymongo.errors import DuplicateKeyError
+    from app.core.database import ensure_meta_page_index, get_db
+    from tests.conftest import make_tenant
+
+    a = await make_tenant("Index Alpha")
+    b = await make_tenant("Index Beta")
+    assert a.integrations.facebook.account_id is None
+    assert b.integrations.facebook.account_id is None
+    collection = Tenant.get_motor_collection()
+    spec = (await collection.index_information())["unique_meta_oauth_page"]
+    assert spec["unique"] is True
+    assert spec["partialFilterExpression"] == {"integrations.facebook.connected_via": "oauth"}
+    # Repeated startup must not rebuild the index against existing null values.
+    await ensure_meta_page_index(get_db())
+    fields = {"integrations.facebook.account_id": "1001",
+              "integrations.facebook.connected_via": "oauth"}
+    await collection.update_one({"_id": a.id}, {"$set": fields})
+    with pytest.raises(DuplicateKeyError):
+        await collection.update_one({"_id": b.id}, {"$set": fields})

@@ -705,10 +705,10 @@ export const api = {
       { total: 0, items: [], summary: { total: 0, pending: 0, distributed: 0, failed: 0, fetched: 0 }, pages: [] },
     ),
 
-  fetchFacebookRawGraph: (rawId: string, accessToken?: string) =>
+  fetchFacebookRawGraph: (rawId: string) =>
     request(`/super-admin/facebook-raw/${encodeURIComponent(rawId)}/fetch`, {
       method: 'POST',
-      body: accessToken ? { access_token: accessToken } : {},
+      body: {},
     }),
 
   distributeFacebookRaw: (payload: {

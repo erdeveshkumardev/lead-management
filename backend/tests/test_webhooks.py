@@ -125,7 +125,7 @@ async def test_regenerating_keys_revokes_the_old_token_immediately(world, client
 
 async def test_meta_lead_ads_handshake_signature_and_graph_fetch(world, client, monkeypatch):
     app_secret, page_token = "meta-app-secret-123", "EAAB-page-token"
-    cfg, tid = await _integrations(world, extra={"facebook": {"secret_key": app_secret, "api_key": page_token}})
+    cfg, tid = await _integrations(world, extra={"facebook": {"secret_key": app_secret, "api_key": page_token, "account_id": "1"}})
     verify = cfg["facebook"]["verify_token"]
     url = f"/api/v1/webhooks/facebook/{tid}"
 

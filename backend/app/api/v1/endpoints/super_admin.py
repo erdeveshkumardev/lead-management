@@ -1,5 +1,6 @@
 """Platform administration. Every endpoint requires the super_admin role (with 2FA enforced by policy)."""
 import re
+from uuid import uuid4
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -7,7 +8,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
 
 from app.core.audit import audit
-from app.core.crypto import decrypt_str
 from app.core.database import get_document_by_id
 from app.core.deps import AuthContext, invalidate_tenant_cache, require_roles
 from app.core.gst import gstin_error, normalize_gstin, resolve_state_code, state_name, to_decimal
@@ -19,7 +19,7 @@ from app.models.invoice import Invoice
 from app.models.lead import Lead
 from app.models.tenant import Tenant
 from app.models.user import User, get_default_permissions_for_role
-from app.services import auth_service, facebook_raw_service, meta_service
+from app.services import auth_service, facebook_raw_service, meta_authorization
 from app.services.notification_service import NotificationService
 
 router = APIRouter(prefix="/super-admin", tags=["Super Admin Platform Management"])
@@ -101,6 +101,8 @@ async def _apply_company_update(tenant: Tenant, data: Dict[str, Any]) -> None:
         new_status = str(data["status"]).upper()
         if new_status not in STATUSES:
             raise HTTPException(status_code=400, detail=f"status must be one of: {', '.join(sorted(STATUSES))}.")
+        if tenant.status != new_status:
+            tenant.integrations.facebook.connection_id = uuid4().hex
         tenant.status = new_status
         tenant.is_active = new_status != "SUSPENDED"
     if "gstin" in data and data["gstin"] is not None:
@@ -347,7 +349,7 @@ async def platform_audit_logs(
 
 
 # =============================================================== Meta Facebook Raw Data & Page Distribution
-_RAW_STATUSES = {"pending", "distributed", "auto_distributed", "duplicate", "failed"}
+_RAW_STATUSES = {"pending", "distributed", "auto_distributed", "duplicate", "failed", "quarantined"}
 
 
 @router.get("/facebook-raw")
@@ -370,10 +372,6 @@ async def list_facebook_raw_data(
             {"page_id": pattern},
             {"leadgen_id": pattern},
             {"form_id": pattern},
-            {"full_name": pattern},
-            {"phone": pattern},
-            {"email": pattern},
-            {"campaign_name": pattern},
             {"distributed_company_name": pattern},
         ]
 
@@ -398,12 +396,14 @@ async def list_facebook_raw_data(
 
     connected_by_page: Dict[str, Tuple[str, str]] = {}
     async for tenant_doc in Tenant.get_motor_collection().find(
-        {"integrations.facebook.account_id": {"$nin": [None, ""]}},
+        {"integrations.facebook.account_id": {"$nin": [None, ""]}, "integrations.facebook.connected_via": "oauth"},
         {"company_name": 1, "integrations.facebook.account_id": 1},
     ):
         pid = str((tenant_doc.get("integrations") or {}).get("facebook", {}).get("account_id") or "")
         if pid:
-            connected_by_page[pid] = (str(tenant_doc["_id"]), str(tenant_doc.get("company_name") or ""))
+            owner = await meta_authorization.authorized_page(pid)
+            if owner:
+                connected_by_page[pid] = (str(owner.id), owner.company_name)
 
     pages: List[Dict[str, Any]] = []
     async for row in col.aggregate([
@@ -460,16 +460,16 @@ async def fetch_facebook_raw_graph_details(
     if not doc:
         raise HTTPException(status_code=404, detail="Facebook raw record not found.")
 
-    token = clean_text(payload.access_token if payload else None, 1024)
-    if not token:
-        cfg = await meta_service.get_platform_config()
-        token = decrypt_str(cfg.meta_system_access_token) if cfg and cfg.meta_system_access_token else None
-    if not token and doc.page_id:
-        tenant = await Tenant.find_one({"integrations.facebook.account_id": doc.page_id})
-        if tenant and tenant.integrations.facebook.api_key:
-            token = decrypt_str(tenant.integrations.facebook.api_key)
-
-    ok, error = await facebook_raw_service.fetch_graph_for_raw(doc, token)
+    if payload and payload.access_token:
+        raise HTTPException(status_code=400, detail="Custom access tokens are not accepted for lead retries.")
+    tenant = await meta_authorization.authorized_raw(doc)
+    if not tenant:
+        raise HTTPException(status_code=403, detail="Original Page connection is not authorized for retry.")
+    outcome, _, message = await facebook_raw_service.distribute_raw_record(
+        doc, tenant, actor_id=ctx.user_id, actor_name=ctx.display_name or ctx.email,
+        actor_email=ctx.email)
+    ok = outcome in ("created", "duplicate")
+    error = None if ok else message
     await audit(
         "platform.facebook_raw_graph_fetch",
         ctx=ctx,
@@ -481,7 +481,7 @@ async def fetch_facebook_raw_graph_details(
     return {
         "status": "success" if ok else "error",
         "fetched": ok,
-        "message": "Lead details fetched from Meta Graph API." if ok else (error or "Could not fetch Graph API lead details."),
+        "message": "Lead imported into its authorized workspace." if ok else (error or "Could not fetch Graph API lead details."),
         "item": facebook_raw_service.serialize_raw_record(doc),
     }
 
@@ -508,12 +508,20 @@ async def distribute_facebook_raw_to_company(
     else:
         raise HTTPException(status_code=400, detail="Provide either page_id or raw_ids to distribute.")
 
+    # Preflight every selected record before any side effect; no arbitrary target tenants.
+    if payload.page_id:
+        owner = await meta_authorization.authorized_page(payload.page_id.strip())
+        if not owner or str(owner.id) != str(tenant.id):
+            raise HTTPException(status_code=403, detail="Company is not authorized for this Facebook Page.")
+        if not payload.raw_ids:
+            query["authorized_tenant_id"] = str(tenant.id)
+            query["connection_version"] = meta_authorization.connection_version(owner)
     docs = await FacebookRawData.find(query).sort("received_at").limit(100).to_list()
     if not docs:
-        raise HTTPException(status_code=404, detail="No pending raw records matched for distribution.")
-
-    cfg = await meta_service.get_platform_config()
-    fallback_token = decrypt_str(cfg.meta_system_access_token) if cfg and cfg.meta_system_access_token else None
+        raise HTTPException(status_code=404, detail="No authorized pending raw records matched for retry.")
+    for doc in docs:
+        if not await meta_authorization.authorized_raw(doc, str(tenant.id)):
+            raise HTTPException(status_code=403, detail="Original Page connection is not authorized for retry.")
 
     created = duplicates = failed = 0
     for doc in docs:
@@ -524,7 +532,6 @@ async def distribute_facebook_raw_to_company(
             actor_name=ctx.display_name or ctx.email,
             actor_email=ctx.email,
             auto_assign=payload.auto_assign,
-            fallback_token=fallback_token,
         )
         if outcome == "created":
             created += 1

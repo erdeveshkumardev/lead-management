@@ -45,6 +45,34 @@ _is_db_initialized: bool = False
 T = TypeVar("T", bound=Document)
 
 
+async def ensure_meta_page_index(db) -> None:
+    """Keep OAuth Page ownership unique without indexing unconnected companies.
+
+    mongomock 4.3 drops partialFilterExpression when creating IndexModels in bulk.
+    Use create_index directly in both production and tests. Do not silently drop
+    or replace a conflicting index while other workers may be writing.
+    """
+    collection = db["tenants"]
+    name = "unique_meta_oauth_page"
+    keys = [("integrations.facebook.account_id", 1)]
+    partial = {"integrations.facebook.connected_via": "oauth"}
+
+    def valid(spec):
+        return (spec is not None and list(spec.get("key", [])) == keys
+                and spec.get("unique") is True
+                and spec.get("partialFilterExpression") == partial)
+
+    existing = (await collection.index_information()).get(name)
+    if existing is not None:
+        if not valid(existing):
+            raise RuntimeError("Invalid Meta Page index; stop writers and repair unique_meta_oauth_page")
+        return
+    await collection.create_index(keys, name=name, unique=True,
+                                  partialFilterExpression=partial)
+    if not valid((await collection.index_information()).get(name)):
+        raise RuntimeError("Meta Page partial unique index verification failed")
+
+
 async def init_db(max_retries: int = 5, retry_delay: float = 2.0, client: Optional[AsyncIOMotorClient] = None) -> None:
     global db_client, _is_db_initialized
     if _is_db_initialized:
@@ -61,6 +89,7 @@ async def init_db(max_retries: int = 5, retry_delay: float = 2.0, client: Option
             if client is None:
                 await db_client.admin.command("ping")
             await init_beanie(database=db_client[settings.DATABASE_NAME], document_models=DOCUMENT_MODELS)
+            await ensure_meta_page_index(db_client[settings.DATABASE_NAME])
             _is_db_initialized = True
             logger.info("MongoDB connected and Beanie initialised (database=%s)", settings.DATABASE_NAME)
             return

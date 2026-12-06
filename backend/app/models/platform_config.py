@@ -15,7 +15,7 @@ class PlatformConfig(Document):
     meta_app_id: Optional[str] = None
     meta_app_secret: Optional[str] = None  # encrypted
     meta_verify_token: Optional[str] = None  # encrypted; typed into Meta's webhook screen once
-    meta_system_access_token: Optional[str] = None  # encrypted; optional Super Admin token for unmapped Graph fetches
+    meta_system_access_token: Optional[str] = None  # encrypted; legacy setting; never used for lead retrieval
     meta_login_config_id: Optional[str] = None  # Facebook Login for Business Configuration ID (config_id)
     meta_graph_version: str = "v25.0"
     updated_at: datetime = Field(default_factory=datetime.utcnow)

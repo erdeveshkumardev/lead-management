@@ -1,3 +1,4 @@
+from uuid import uuid4
 import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -240,6 +241,8 @@ async def update_tenant_integrations(tenant_id: str, payload: UpdateIntegrations
         for flag in ("is_enabled", "auto_sync"):
             if flag in conf and bool(conf[flag]) != bool(getattr(cfg, flag)):
                 setattr(cfg, flag, bool(conf[flag]))
+                if provider == "facebook" and flag == "is_enabled":
+                    cfg.connection_id = uuid4().hex
                 changed.append(f"{provider}.{flag}={bool(conf[flag])}")
         if "account_id" in conf:
             account_id = clean_text(conf["account_id"], 100)

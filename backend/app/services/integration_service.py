@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 import httpx
+from fastapi import HTTPException
 
 from app.core.config import settings
 from app.core.crypto import decrypt_str
@@ -183,7 +184,7 @@ async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_
         return ("duplicate" if is_dup else "created"), str(lead.id), "Lead imported into its authorized workspace."
     except Exception as exc:
         logger.warning("Meta import failed (tenant=%s)", tenant_id)
-        await _record_meta_failure(raw, retryable=isinstance(exc, httpx.HTTPError) or _last_meta_fetch_retryable.get())
+        await _record_meta_failure(raw, retryable=isinstance(exc, (httpx.HTTPError, asyncio.TimeoutError)) or (isinstance(exc, HTTPException) and exc.status_code in (409, 429, 503)) or _last_meta_fetch_retryable.get())
         return "failed", None, "Lead import failed. Check Page connection and permissions."
 
 

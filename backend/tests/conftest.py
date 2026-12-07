@@ -38,13 +38,32 @@ def valid_gstin(state_code: str = "24", pan: str = "AAACA1234F") -> str:
 async def db():
     await database.close_db()
     deps._TENANT_CACHE.clear()
-    client = AsyncMongoMockClient()
-    await database.init_db(client=client)
-    from app.services.bootstrap import run_startup_tasks
+    real = os.environ.get("TEST_REAL_MONGO") == "1"
+    original_name = database.settings.DATABASE_NAME
+    if real:
+        # Only a disposable loopback CI database, never a production connection string.
+        from motor.motor_asyncio import AsyncIOMotorClient
+        from uuid import uuid4
 
-    await run_startup_tasks()
-    yield client
-    await database.close_db()
+        database.settings.DATABASE_NAME = "leadcrm_ci_" + uuid4().hex
+        client = AsyncIOMotorClient("mongodb://127.0.0.1:27017", uuidRepresentation="standard",
+                                   serverSelectionTimeoutMS=5000)
+        await client.admin.command("ping")
+    else:
+        client = AsyncMongoMockClient()
+    try:
+        await database.init_db(client=client)
+        from app.services.bootstrap import run_startup_tasks
+
+        await run_startup_tasks()
+        yield client
+    finally:
+        try:
+            if real:
+                await client.drop_database(database.settings.DATABASE_NAME)
+        finally:
+            await database.close_db()
+            database.settings.DATABASE_NAME = original_name
 
 
 async def reset_rate_limits() -> None:

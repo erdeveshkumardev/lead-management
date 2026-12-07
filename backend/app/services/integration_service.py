@@ -97,6 +97,8 @@ async def ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_n
             "distributed_lead_id": {"$ne": None},
         })
         if previous:
+            from app.services.facebook_raw_service import clear_raw_payloads
+            clear_raw_payloads(current)
             current.distribution_status = "duplicate"
             current.graph_fetch_status = "fetched"
             current.graph_fetched_at = previous.graph_fetched_at

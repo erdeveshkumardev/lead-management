@@ -360,6 +360,8 @@ async def reveal_integration_secrets(tenant_id: str, payload: RevealSecretsReque
                     details={"provider": payload.provider})
         raise HTTPException(status_code=403, detail="Password is incorrect.")
     cfg: IntegrationConfig = getattr(tenant.integrations, payload.provider)
+    if payload.provider == "facebook" and cfg.connected_via == "oauth":
+        raise HTTPException(status_code=409, detail="Facebook OAuth tokens are managed securely by the application. Use Reconnect to refresh authorization.")
     await audit("tenant.integration_secret_revealed", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
                 entity_id=str(tenant.id), details={"provider": payload.provider})
     return {"provider": payload.provider, **{f: decrypt_str(getattr(cfg, f)) for f in MASKED_FIELDS}}

@@ -221,6 +221,18 @@ async def extend_user_token(cfg: PlatformConfig, user_token: str) -> str:
         raise
 
 
+async def login_identity(user_token: str) -> Dict[str, str]:
+    """Optional app-scoped identity for account grouping; no token is persisted."""
+    try:
+        body = await _graph("GET", "me", {"fields": "id,name", "access_token": user_token})
+    except MetaError:
+        return {}
+    identity = str(body.get("id") or "")
+    if not identity.isascii() or not identity.isdigit():
+        return {}
+    return {"account_id": identity[:64], "account_name": str(body.get("name") or "Facebook account")[:150]}
+
+
 async def list_pages(user_token: str) -> List[Dict[str, str]]:
     """Pages the signed-in person manages, each with its own Page access token."""
     pages: List[Dict[str, str]] = []

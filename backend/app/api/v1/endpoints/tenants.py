@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from app.core import rate_limiter
 from app.core.audit import audit
 from app.core.crypto import decrypt_str, encrypt_str, looks_masked, mask_secret
-from app.core.database import get_document_by_id
+from app.core.database import get_document_by_id, save_tenant_changes
 from app.core.deps import AuthContext, get_current_user, invalidate_tenant_cache, require_permission, resolve_tenant_id
 from app.core.gst import IFSC_RE, PAN_RE, PINCODE_RE, gstin_error, normalize_gstin, resolve_state_code, state_name
 from app.core.security import verify_password
@@ -205,9 +205,10 @@ async def update_pipeline_stages(tenant_id: str, payload: UpdatePipelineStagesRe
                 detail=f"{in_use} lead(s) are still in the stage(s) being removed ({', '.join(sorted(removed))}). "
                        "Move them to another stage first.",
             )
+    previous = tenant.model_dump()
     tenant.pipeline_stages = stages
     tenant.updated_at = datetime.utcnow()
-    await tenant.save()
+    await save_tenant_changes(tenant, previous)
     await audit("tenant.stages_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant", entity_id=str(tenant.id),
                 details={"stages": ", ".join(s.id for s in stages)})
     return {"status": "success", "message": "Pipeline stages updated successfully", "stages": stages}
@@ -217,9 +218,16 @@ async def update_pipeline_stages(tenant_id: str, payload: UpdatePipelineStagesRe
 async def get_tenant_integrations(tenant_id: str, ctx: AuthContext = Depends(require_permission("settings_manage"))):
     """Integration settings. API keys / secrets are masked; inbound webhook tokens are shown so they can be configured."""
     tenant = await _get_tenant(ctx, tenant_id)
+    previous = tenant.integrations.model_dump()
     if _ensure_tokens(tenant):
-        tenant.updated_at = datetime.utcnow()
-        await tenant.save()
+        for provider, fields in tenant.integrations.model_dump().items():
+            for key in ("webhook_token", "verify_token", "secret_key"):
+                if not previous[provider].get(key) and fields.get(key):
+                    path = f"integrations.{provider}.{key}"
+                    await Tenant.get_motor_collection().update_one(
+                        {"_id": tenant.id, "$or": [{path: None}, {path: ""}]},
+                        {"$set": {path: fields[key]}})
+        tenant = await _get_tenant(ctx, tenant_id)
     return {
         "status": "success",
         "company_name": tenant.company_name,
@@ -312,6 +320,7 @@ async def regenerate_integration_keys(tenant_id: str, provider: str = "website",
     if provider not in PROVIDERS:
         raise HTTPException(status_code=400, detail=f"Unsupported provider '{provider}'.")
     tenant = await _get_tenant(ctx, tenant_id)
+    previous = tenant.model_dump()
     _ensure_tokens(tenant)
     cfg: IntegrationConfig = getattr(tenant.integrations, provider)
     result: Dict[str, Any] = {"status": "success", "provider": provider}
@@ -327,7 +336,7 @@ async def regenerate_integration_keys(tenant_id: str, provider: str = "website",
         cfg.verify_token = encrypt_str(verify)
         result["verify_token"] = verify
     tenant.updated_at = datetime.utcnow()
-    await tenant.save()
+    await save_tenant_changes(tenant, previous)
     await audit("tenant.integration_keys_rotated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
                 entity_id=str(tenant.id), details={"provider": provider})
     result["message"] = "Credentials regenerated. Update the provider / your website with the new values."
@@ -366,6 +375,7 @@ async def sync_indiamart_now(tenant_id: str, ctx: AuthContext = Depends(require_
 async def update_tenant_profile(tenant_id: str, payload: UpdateTenantProfileRequest,
                                 ctx: AuthContext = Depends(require_permission("settings_manage"))):
     tenant = await _get_tenant(ctx, tenant_id)
+    previous = tenant.model_dump()
     data = payload.model_dump(exclude_unset=True)
 
     if "company_name" in data:
@@ -440,7 +450,7 @@ async def update_tenant_profile(tenant_id: str, payload: UpdateTenantProfileRequ
         )
 
     tenant.updated_at = datetime.utcnow()
-    await tenant.save()
+    await save_tenant_changes(tenant, previous)
     invalidate_tenant_cache(str(tenant.id))
     await audit("tenant.profile_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant", entity_id=str(tenant.id),
                 details={"fields": ", ".join(sorted(data.keys()))})

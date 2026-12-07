@@ -51,6 +51,10 @@ _VERSION_RE = re.compile(r"^v\d{2}\.\d$")
 class MetaError(Exception):
     """A problem reported by Meta (or while reaching it) with wording that is safe to show to an administrator."""
 
+    def __init__(self, message: str, *, code=None):
+        super().__init__(message)
+        self.code = code
+
 
 # ------------------------------------------------------------------ platform settings
 async def get_platform_config(create: bool = False) -> Optional[PlatformConfig]:
@@ -176,7 +180,7 @@ async def _graph(method: str, path: str, params: Optional[Dict[str, Any]] = None
         error = body.get("error") if isinstance(body.get("error"), dict) else {}
         logger.warning("Meta returned an error (http=%s code=%s subcode=%s)", resp.status_code,
                        error.get("code"), error.get("error_subcode"))
-        raise MetaError(_friendly(error))
+        raise MetaError(_friendly(error), code=error.get("code"))
     return body
 
 
@@ -264,3 +268,14 @@ async def unsubscribe_page(page_id: str, page_token: str) -> None:
     if not page_id.isdigit():
         return
     await _graph("DELETE", f"{page_id}/subscribed_apps", {"access_token": page_token})
+
+
+async def check_page_health(page_id: str, page_token: str) -> str:
+    """Check access to the connected Page; a successful check does not prove every lead permission."""
+    if not page_id.isdigit() or not page_token:
+        return "reconnect_required"
+    try:
+        result = await _graph("GET", page_id, {"fields": "id", "access_token": page_token})
+        return "page_access_verified" if str(result.get("id")) == page_id else "unknown"
+    except MetaError as exc:
+        return "reconnect_required" if exc.code in (190, 10, 200) else "temporary_error"

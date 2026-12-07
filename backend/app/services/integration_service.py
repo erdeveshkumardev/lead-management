@@ -68,7 +68,7 @@ async def ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_n
     from app.services.facebook_raw_service import clear_raw_payloads
     clear_raw_payloads(raw)
     try:
-        lead_obj = await fetch_meta_lead(raw.leadgen_id or "", decrypt_str(tenant.integrations.facebook.api_key))
+        lead_obj = await fetch_meta_lead(raw.leadgen_id or "", decrypt_str(tenant.encrypted_token))
         if not lead_obj:
             raise ValueError("Graph lead fetch failed")
         if str(lead_obj.get("id")) != raw.leadgen_id:

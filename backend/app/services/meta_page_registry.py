@@ -1,0 +1,171 @@
+"""Canonical shared-app Page ownership. One document per Meta Page, including in-flight claims.
+
+Do not release a claim before the external subscription operation has finished.
+Legacy tenant Facebook settings remain a compatibility projection, never a routing source.
+"""
+from datetime import datetime, timedelta
+from uuid import uuid4
+from contextlib import asynccontextmanager
+
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
+
+from app.core.database import get_db
+from app.core.crypto import decrypt_str
+
+COLLECTION = "meta_page_connections"
+
+
+def pages():
+    return get_db()[COLLECTION]
+
+
+def conflict():
+    return HTTPException(status_code=409, detail={
+        "code": "META_PAGE_ALREADY_CONNECTED",
+        "message": "This Facebook Page is already connected to another workspace. Disconnect it there before connecting it here.",
+    })
+
+
+@asynccontextmanager
+async def tenant_operation(tenant_id):
+    """Serialize changes to the compatibility projection across API replicas."""
+    locks = get_db()["meta_tenant_operations"]
+    operation = uuid4().hex
+    now = datetime.utcnow()
+    try:
+        await locks.insert_one({"_id": tenant_id, "operation": operation,
+                                "expires_at": now + timedelta(minutes=5)})
+    except DuplicateKeyError:
+        raise HTTPException(status_code=409, detail={
+            "code": "META_OPERATION_IN_PROGRESS",
+            "message": "Another Facebook connection operation is in progress. Refresh and try again.",
+        })
+    try:
+        yield
+    finally:
+        await locks.delete_one({"_id": tenant_id, "operation": operation})
+
+
+async def initialize(db):
+    """Idempotent legacy backfill; run with all old-version writers stopped."""
+    from app.services.meta_authorization import connection_version
+    from app.models.tenant import Tenant
+    col = db[COLLECTION]
+    await col.create_index([("tenant_id", 1), ("state", 1)], name="meta_tenant_state")
+    await db["meta_tenant_operations"].create_index("expires_at", expireAfterSeconds=0)
+    async for tenant in Tenant.find({"integrations.facebook.connected_via": "oauth"}):
+        fb = tenant.integrations.facebook
+        if not fb.account_id or not fb.account_id.isdigit() or not fb.api_key:
+            continue
+        old = await col.find_one({"_id": fb.account_id})
+        if old:
+            if old["tenant_id"] != str(tenant.id):
+                raise RuntimeError("Conflicting Meta Page ownership during migration; repair before startup.")
+            continue
+        try:
+            await col.insert_one({"_id": fb.account_id, "tenant_id": str(tenant.id),
+                                  "name": fb.page_name or fb.account_id,
+                                  "token": fb.api_key, "generation": connection_version(tenant),
+                                  "connected_at": fb.last_sync_at, "state": "connected",
+                                  "connected_by": None, "legacy_migrated": True})
+        except DuplicateKeyError:
+            winner = await col.find_one({"_id": fb.account_id})
+            if not winner or winner["tenant_id"] != str(tenant.id):
+                raise RuntimeError("Conflicting Meta Page ownership during migration.")
+
+
+async def connected_pages(tenant_id):
+    return await pages().find({"tenant_id": tenant_id, "state": "connected"}).sort("_id", 1).to_list(length=None)
+
+
+def public_page(row, enabled=True):
+    return {"page_id": row["_id"], "page_name": row["name"], "connected_at": row.get("connected_at"),
+            "connected_by": row.get("connected_by"), "status": "connected" if enabled else "paused"}
+
+
+async def sync_projection(tenant):
+    """Keep older settings UI and legacy consumers compatible with the first Page."""
+    from app.models.tenant import Tenant
+    rows = await connected_pages(str(tenant.id))
+    p = "integrations.facebook."
+    if rows:
+        primary = next((row for row in rows if row["_id"] == tenant.integrations.facebook.account_id), rows[0])
+        fields = {"account_id": primary["_id"], "page_name": primary["name"],
+                  "api_key": primary["token"], "connected_via": "oauth",
+                  "connection_id": primary["generation"], "last_sync_at": primary.get("connected_at"),
+                  "status": "Connected", "last_sync_status": "Page connected"}
+    else:
+        fields = {"account_id": None, "page_name": None, "api_key": None, "connected_via": None,
+                  "connection_id": None, "last_sync_at": None,
+                  "is_enabled": False, "status": "Not Configured", "last_sync_status": "Page disconnected"}
+    await Tenant.get_motor_collection().update_one({"_id": tenant.id},
+        {"$set": {**{p + k: v for k, v in fields.items()}, "updated_at": datetime.utcnow()}})
+    return rows
+
+
+async def connect(tenant, page, actor_id):
+    from app.models.tenant import Tenant
+    from app.services import meta_service
+    tid, pid = str(tenant.id), page["id"]
+    operation = uuid4().hex
+    token = decrypt_str(page["token"])
+    if not token:
+        raise HTTPException(status_code=400, detail="Facebook authorization is no longer valid. Sign in again.")
+    other = await Tenant.find_one({"integrations.facebook.account_id": pid,
+        "integrations.facebook.connected_via": {"$in": ["manual", "oauth"]}, "_id": {"$ne": tenant.id}})
+    if other:
+        raise conflict()
+    old = await pages().find_one({"_id": pid})
+    if old and old["tenant_id"] != tid:
+        raise conflict()
+    if old:
+        result = await pages().update_one({"_id": pid, "tenant_id": tid, "state": "connected",
+                                          "operation": {"$exists": False}}, {"$set": {"operation": operation}})
+        if not result.modified_count:
+            raise HTTPException(status_code=409, detail="This Page has an unfinished connection operation. Contact support.")
+    else:
+        try:
+            await pages().insert_one({"_id": pid, "tenant_id": tid, "name": page["name"],
+                                      "state": "connecting", "operation": operation})
+        except DuplicateKeyError:
+            raise conflict()
+    try:
+        await meta_service.subscribe_page(pid, token)
+    except meta_service.MetaError:
+        if old:
+            await pages().update_one({"_id": pid, "operation": operation}, {"$unset": {"operation": ""}})
+        else:
+            await pages().delete_one({"_id": pid, "operation": operation})
+        raise
+    result = await pages().update_one({"_id": pid, "tenant_id": tid, "operation": operation},
+        {"$set": {"name": page["name"], "token": page["token"], "generation": uuid4().hex,
+                  "connected_at": datetime.utcnow(), "state": "connected", "connected_by": actor_id},
+         "$unset": {"operation": ""}})
+    if not result.modified_count:
+        raise HTTPException(status_code=409, detail="Page connection changed. Refresh and try again.")
+    await Tenant.get_motor_collection().update_one({"_id": tenant.id},
+        {"$set": {"integrations.facebook.is_enabled": True}})
+    return await sync_projection(tenant)
+
+
+async def disconnect(tenant, page_id):
+    from app.services import meta_service
+    tid = str(tenant.id)
+    operation = uuid4().hex
+    row = await pages().find_one({"_id": page_id, "tenant_id": tid})
+    if not row:
+        raise HTTPException(status_code=404, detail="Facebook Page not found in this workspace.")
+    result = await pages().update_one({"_id": page_id, "tenant_id": tid, "state": "connected",
+        "operation": {"$exists": False}}, {"$set": {"state": "disconnecting", "operation": operation}})
+    if not result.modified_count:
+        raise HTTPException(status_code=409, detail="This Page has an unfinished connection operation. Contact support.")
+    warning = None
+    try:
+        await meta_service.unsubscribe_page(page_id, decrypt_str(row["token"]) or "")
+    except meta_service.MetaError:
+        warning = "Disconnected locally. Meta did not confirm unsubscription; check the Page permissions."
+    # Remove the compatibility projection before releasing global ownership.
+    await sync_projection(tenant)
+    await pages().delete_one({"_id": page_id, "tenant_id": tid, "operation": operation})
+    return warning

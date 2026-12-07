@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, apiMessage, isApiError } from '../services/api';
-import { AlertCircle, CheckCircle2, Link2, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Link2, RefreshCw, Lock, Search } from 'lucide-react';
 
 interface MetaConnectPanelProps {
   /** Called after a Page was connected or disconnected, so the settings screen can show the new state. */
@@ -23,6 +23,7 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<'' | 'start' | 'select' | 'disconnect'>('');
   const [chosen, setChosen] = useState('');
+  const [search, setSearch] = useState('');
   const [hidePicker, setHidePicker] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
 
@@ -32,8 +33,8 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
       flash('error', apiMessage(res, 'The Facebook connection status could not be loaded.'));
     } else {
       setStatus(res);
-      const first = Array.isArray(res.pending_pages) && res.pending_pages.length ? String(res.pending_pages[0].id) : '';
-      setChosen((current) => current || first);
+      const available = Array.isArray(res.pending_pages) ? res.pending_pages.filter((p: any) => p.availability !== 'unavailable') : [];
+      setChosen((current) => available.some((p: any) => String(p.id) === current) ? current : String(available[0]?.id || ''));
     }
     setLoading(false);
   }, [flash]);
@@ -71,6 +72,7 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
     setBusy('');
     if (isApiError(res)) {
       flash('error', apiMessage(res, 'The Page could not be connected.'));
+      await load();
       return;
     }
     flash('success', res.message || 'Facebook Page connected.');
@@ -93,7 +95,7 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
     await onChanged();
   };
 
-  const pages: Array<{ id: string; name: string }> = Array.isArray(status?.pending_pages) ? status.pending_pages : [];
+  const pages: Array<{ id: string; name: string; availability?: 'available' | 'connected' | 'unavailable' }> = Array.isArray(status?.pending_pages) ? status.pending_pages : [];
   const showPicker = pages.length > 0 && !hidePicker;
 
   return (
@@ -115,12 +117,21 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
       {!loading && status && showPicker && (
         <div className="space-y-2">
           <p className="text-[11px] font-bold text-slate-700">Choose the Page whose leads should come to this company:</p>
-          <div className="space-y-1.5">
-            {pages.map((page) => (
-              <label key={page.id} className={`flex items-center gap-2 rounded-xl border px-3 py-2 cursor-pointer text-xs ${chosen === page.id ? 'border-blue-500 bg-white' : 'border-slate-200 bg-white/60'}`}>
-                <input type="radio" name="meta-page" checked={chosen === page.id} onChange={() => setChosen(page.id)} />
-                <span className="font-semibold text-slate-800">{page.name}</span>
-                <span className="text-[10px] text-slate-400 font-mono">ID {page.id}</span>
+          <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+            <Search className="h-4 w-4 text-slate-400" />
+            <input aria-label="Search Facebook Pages" placeholder="Search Pages..." value={search} onChange={e => setSearch(e.target.value)} className="min-w-0 flex-1 bg-transparent text-sm outline-none" />
+          </label>
+          <div className="space-y-1.5 max-h-72 overflow-y-auto">
+            {pages.filter(page => `${page.name} ${page.id}`.toLowerCase().includes(search.toLowerCase())).map((page) => (
+              <label key={page.id} className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ${page.availability === 'unavailable' ? 'cursor-not-allowed border-slate-200 bg-slate-100' : chosen === page.id ? 'cursor-pointer border-blue-500 bg-white' : 'cursor-pointer border-slate-200 bg-white/60'}`}>
+                <input type="radio" name="meta-page" disabled={page.availability === 'unavailable' || busy !== ''} checked={chosen === page.id} onChange={() => setChosen(page.id)} />
+                <span className="min-w-0 flex-1">
+                  <span className="block font-semibold text-slate-800 break-words">{page.name}</span>
+                  <span className="block text-[10px] text-slate-500 font-mono">ID {page.id}</span>
+                  {page.availability === 'unavailable' && <span className="block text-rose-700">Connected to another workspace. Disconnect it there first.</span>}
+                  {page.availability === 'connected' && <span className="block text-emerald-700">Connected to your workspace</span>}
+                </span>
+                {page.availability === 'unavailable' && <Lock className="h-4 w-4 shrink-0 text-slate-400" />}
               </label>
             ))}
           </div>

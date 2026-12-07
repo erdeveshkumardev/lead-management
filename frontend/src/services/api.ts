@@ -678,6 +678,7 @@ export const api = {
   getSuperAdminStats: () => request('/super-admin/stats'),
 
   getSuperAdminCompanies: () => requestOr<any[]>('/super-admin/companies', []),
+  getSuperAdminCompaniesPage: (params: { skip: number; limit: number; search?: string; status?: string }) => request(`/super-admin/companies/page${query(params)}`),
 
   createCompany: (payload: any) => request('/super-admin/companies', { method: 'POST', body: payload }),
 

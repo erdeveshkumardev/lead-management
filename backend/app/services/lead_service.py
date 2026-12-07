@@ -2,15 +2,20 @@
 Lead ingestion pipeline: normalisation, idempotency, de-duplication, round-robin assignment,
 bounded activity timeline and follow-up bookkeeping.
 """
+import asyncio
+import hashlib
 import logging
 import re
-from datetime import datetime
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from uuid import uuid4
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import phonenumbers
 from beanie.exceptions import RevisionIdWasChanged
 from fastapi import HTTPException
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from app.core.gst import normalize_gstin, resolve_state_code, to_decimal
 from app.core.validators import cap_json_size, clean_text, sanitize_flat_dict, sanitize_nested
@@ -143,7 +148,65 @@ async def find_existing_lead(dto: StandardLeadDTO, phone: str, email: Optional[s
     return None, False
 
 
+@asynccontextmanager
+async def _ingestion_claims(dto: StandardLeadDTO):
+    """Serialize competing inquiries sharing a tenant contact or external ID.
+
+    Keys are hashed and acquired in consistent order, avoiding stored contact PII
+    and deadlocks. Lease duration exceeds the bounded ingestion operation.
+    """
+    from app.core.database import get_db
+
+    phone = normalize_phone_number(dto.phone)
+    email = normalize_email(dto.email)
+    identities = []
+    if len(phone) >= 7:
+        identities.append(f"phone:{phone}")
+    if email:
+        identities.append(f"email:{email}")
+    if dto.source_lead_id and dto.source in IDEMPOTENT_SOURCES:
+        identities.append(f"source:{dto.source}:{dto.source_lead_id}")
+    keys = sorted({hashlib.sha256(f"{dto.tenant_id}:{identity}".encode()).hexdigest()
+                   for identity in identities})
+    collection = get_db()["lead_ingestion_claims"]
+    owner = uuid4().hex
+    acquired = []
+    deadline = asyncio.get_running_loop().time() + 8
+    try:
+        for key in keys:
+            while True:
+                now = datetime.utcnow()
+                try:
+                    await collection.update_one({"_id": key, "lease_until": {"$lte": now}},
+                        {"$set": {"owner": owner, "lease_until": now + timedelta(minutes=3),
+                                  "expires_at": now + timedelta(minutes=10)}}, upsert=True)
+                    acquired.append(key)
+                    break
+                except DuplicateKeyError:
+                    if asyncio.get_running_loop().time() >= deadline:
+                        raise HTTPException(status_code=503, detail="Another inquiry is being processed. Please retry.",
+                                            headers={"Retry-After": "2"})
+                    await asyncio.sleep(0.05)
+        yield
+    finally:
+        if acquired:
+            await collection.delete_many({"_id": {"$in": acquired}, "owner": owner})
+
+
 async def process_and_save_lead(
+    dto: StandardLeadDTO,
+    actor_id: Optional[str] = None,
+    actor_name: Optional[str] = None,
+    auto_assign: bool = False,
+    assignee: Optional[Tuple[str, str]] = None,
+    notify: bool = True,
+) -> Tuple[Lead, bool]:
+    async with _ingestion_claims(dto):
+        return await asyncio.wait_for(_process_and_save_lead(dto, actor_id=actor_id, actor_name=actor_name,
+            auto_assign=auto_assign, assignee=assignee, notify=notify), timeout=60)
+
+
+async def _process_and_save_lead(
     dto: StandardLeadDTO,
     actor_id: Optional[str] = None,
     actor_name: Optional[str] = None,

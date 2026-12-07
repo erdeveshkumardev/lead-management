@@ -1,5 +1,6 @@
 """Platform administration. Every endpoint requires the super_admin role (with 2FA enforced by policy)."""
 import re
+import asyncio
 from uuid import uuid4
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -8,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
 
 from app.core.audit import audit
-from app.core.database import get_document_by_id
+from app.core.database import get_document_by_id, save_tenant_changes
 from app.core.deps import AuthContext, invalidate_tenant_cache, require_roles
 from app.core.gst import gstin_error, normalize_gstin, resolve_state_code, state_name, to_decimal
 from app.core.security import generate_temp_password, hash_password, password_policy_errors, temp_password_expiry
@@ -19,7 +20,7 @@ from app.models.invoice import Invoice
 from app.models.lead import Lead
 from app.models.tenant import Tenant
 from app.models.user import User, get_default_permissions_for_role
-from app.services import auth_service, facebook_raw_service, meta_authorization
+from app.services import auth_service, facebook_raw_service, meta_authorization, meta_page_registry
 from app.services.notification_service import NotificationService
 
 router = APIRouter(prefix="/super-admin", tags=["Super Admin Platform Management"])
@@ -103,6 +104,8 @@ async def _apply_company_update(tenant: Tenant, data: Dict[str, Any]) -> None:
             raise HTTPException(status_code=400, detail=f"status must be one of: {', '.join(sorted(STATUSES))}.")
         if tenant.status != new_status:
             tenant.integrations.facebook.connection_id = uuid4().hex
+            tenant.integrations.facebook.meta_epoch = uuid4().hex
+            tenant.integrations.facebook.meta_epoch_at = datetime.utcnow()
         tenant.status = new_status
         tenant.is_active = new_status != "SUSPENDED"
     if "gstin" in data and data["gstin"] is not None:
@@ -136,6 +139,15 @@ async def _load_company(tenant_id: str) -> Tenant:
     if not tenant:
         raise HTTPException(status_code=404, detail="Company not found")
     return tenant
+
+
+async def _update_company_safely(tenant_id, data):
+    async with meta_page_registry.tenant_operation(tenant_id):
+        tenant = await _load_company(tenant_id)
+        previous = tenant.model_dump()
+        await _apply_company_update(tenant, data)
+        await save_tenant_changes(tenant, previous)
+        return tenant
 
 
 async def _suspend_side_effects(tenant: Tenant) -> None:
@@ -178,6 +190,33 @@ async def list_all_companies(ctx: AuthContext = Depends(superadmin)):
     leads = await _counts_by_tenant(Lead.get_motor_collection(), {"is_deleted": {"$ne": True}})
     invoices = await _counts_by_tenant(Invoice.get_motor_collection(), {})
     return [_company_view(t, users.get(str(t.id), 0), leads.get(str(t.id), 0), invoices.get(str(t.id), 0)) for t in tenants]
+
+
+@router.get("/companies/page")
+async def page_companies(skip: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100),
+                         search: Optional[str] = Query(None, max_length=100),
+                         status: Optional[str] = None, ctx: AuthContext = Depends(superadmin)):
+    query: Dict[str, Any] = {}
+    if search and search.strip():
+        pattern = {"$regex": safe_regex(search, 100), "$options": "i"}
+        query["$or"] = [{field: pattern} for field in ("company_name", "company_admin_email", "email", "city")]
+    if status:
+        if status not in STATUSES:
+            raise HTTPException(status_code=400, detail="Unsupported company status.")
+        query["status"] = status
+    tenants, total = await asyncio.gather(
+        Tenant.find(query).sort("-created_at", "-_id").skip(skip).limit(limit).to_list(),
+        Tenant.find(query).count(),
+    )
+    ids = [str(tenant.id) for tenant in tenants]
+    match = {"tenant_id": {"$in": ids}}
+    users, leads, invoices = await asyncio.gather(
+        _counts_by_tenant(User.get_motor_collection(), {**match, "is_active": True}),
+        _counts_by_tenant(Lead.get_motor_collection(), {**match, "is_deleted": {"$ne": True}}),
+        _counts_by_tenant(Invoice.get_motor_collection(), match),
+    )
+    return {"items": [_company_view(t, users.get(str(t.id), 0), leads.get(str(t.id), 0), invoices.get(str(t.id), 0)) for t in tenants],
+            "total": total, "skip": skip, "limit": limit}
 
 
 @router.post("/companies", status_code=201)
@@ -253,8 +292,7 @@ async def create_company_with_admin(payload: CreateCompanyRequest, ctx: AuthCont
 async def edit_company_full(tenant_id: str, payload: UpdateCompanyRequest, ctx: AuthContext = Depends(superadmin)):
     tenant = await _load_company(tenant_id)
     data = payload.model_dump(exclude_unset=True)
-    await _apply_company_update(tenant, data)
-    await tenant.save()
+    tenant = await _update_company_safely(str(tenant.id), data)
     await _suspend_side_effects(tenant)
     await audit("platform.company_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant", entity_id=str(tenant.id),
                 details={"fields": ", ".join(sorted(data.keys())), "status": tenant.status})
@@ -265,8 +303,7 @@ async def edit_company_full(tenant_id: str, payload: UpdateCompanyRequest, ctx: 
 async def update_company_licensing(tenant_id: str, payload: UpdateCompanyRequest, ctx: AuthContext = Depends(superadmin)):
     tenant = await _load_company(tenant_id)
     data = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if k in ("max_users_limit", "status", "plan_name")}
-    await _apply_company_update(tenant, data)
-    await tenant.save()
+    tenant = await _update_company_safely(str(tenant.id), data)
     await _suspend_side_effects(tenant)
     await audit("platform.company_licensing_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
                 entity_id=str(tenant.id), details={k: str(v) for k, v in data.items()})
@@ -276,8 +313,7 @@ async def update_company_licensing(tenant_id: str, payload: UpdateCompanyRequest
 @router.patch("/companies/{tenant_id}/status")
 async def toggle_company_status(tenant_id: str, payload: ToggleCompanyStatusRequest, ctx: AuthContext = Depends(superadmin)):
     tenant = await _load_company(tenant_id)
-    await _apply_company_update(tenant, {"status": payload.status})
-    await tenant.save()
+    tenant = await _update_company_safely(str(tenant.id), {"status": payload.status})
     await _suspend_side_effects(tenant)
     await audit("platform.company_status_changed", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
                 entity_id=str(tenant.id), details={"status": tenant.status})
@@ -394,17 +430,6 @@ async def list_facebook_raw_data(
     ]):
         summary = {k: int(row.get(k) or 0) for k in summary}
 
-    connected_by_page: Dict[str, Tuple[str, str]] = {}
-    async for tenant_doc in Tenant.get_motor_collection().find(
-        {"integrations.facebook.account_id": {"$nin": [None, ""]}, "integrations.facebook.connected_via": "oauth"},
-        {"company_name": 1, "integrations.facebook.account_id": 1},
-    ):
-        pid = str((tenant_doc.get("integrations") or {}).get("facebook", {}).get("account_id") or "")
-        if pid:
-            owner = await meta_authorization.authorized_page(pid)
-            if owner:
-                connected_by_page[pid] = (str(owner.id), owner.company_name)
-
     pages: List[Dict[str, Any]] = []
     async for row in col.aggregate([
         {"$match": {"page_id": {"$nin": [None, ""]}}},
@@ -422,7 +447,8 @@ async def list_facebook_raw_data(
         {"$limit": 100},
     ]):
         pid = str(row["_id"])
-        mapped_id, mapped_name = connected_by_page.get(pid, (None, None))
+        owner = await meta_authorization.authorized_page(pid)
+        mapped_id, mapped_name = (str(owner.id), owner.company_name) if owner else (None, None)
         pages.append({
             "page_id": pid,
             "total": int(row.get("total") or 0),

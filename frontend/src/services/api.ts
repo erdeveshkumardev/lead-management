@@ -678,6 +678,7 @@ export const api = {
   getSuperAdminStats: () => request('/super-admin/stats'),
 
   getSuperAdminCompanies: () => requestOr<any[]>('/super-admin/companies', []),
+  getSuperAdminCompaniesPage: (params: { skip: number; limit: number; search?: string; status?: string }) => request(`/super-admin/companies/page${query(params)}`),
 
   createCompany: (payload: any) => request('/super-admin/companies', { method: 'POST', body: payload }),
 
@@ -753,9 +754,11 @@ export const api = {
 
   /** Company administrator: "Connect with Facebook". */
   getMetaStatus: () => request('/meta/status'),
+  checkMetaPage: (pageId: string) => request(`/meta/pages/${encodeURIComponent(pageId)}/check`, { method: 'POST' }),
   startMetaConnect: () => request('/meta/connect/start', { method: 'POST' }),
   selectMetaPage: (pageId: string) => request('/meta/connect/select', { method: 'POST', body: { page_id: pageId } }),
-  disconnectMeta: () => request('/meta/disconnect', { method: 'POST' }),
+  selectMetaPages: (pageIds: string[]) => request('/meta/connect/select-many', { method: 'POST', body: { page_ids: pageIds } }),
+  disconnectMeta: (pageId?: string) => request(`/meta/disconnect${pageId ? `?page_id=${encodeURIComponent(pageId)}` : ''}`, { method: 'POST' }),
 
   updateTenantProfile: (_tenantId: string | undefined, payload: any) =>
     request(`/tenants/${tenantId()}/profile`, { method: 'PUT', body: payload }),

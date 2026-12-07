@@ -1,10 +1,15 @@
 """Outbound integrations: Meta Graph API lead retrieval and IndiaMART Pull API sync."""
+import asyncio
+import hashlib
 from contextvars import ContextVar
+from uuid import uuid4
+from pymongo.errors import DuplicateKeyError
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 import httpx
+from fastapi import HTTPException
 
 from app.core.config import settings
 from app.core.crypto import decrypt_str
@@ -17,6 +22,8 @@ from app.services.lead_service import process_and_save_lead
 logger = logging.getLogger("app.integrations")
 _TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 _last_meta_fetch_error: ContextVar[Optional[str]] = ContextVar("last_meta_fetch_error", default=None)
+_last_meta_fetch_retryable: ContextVar[bool] = ContextVar("last_meta_fetch_retryable", default=False)
+_last_meta_fetch_code: ContextVar[Optional[int]] = ContextVar("last_meta_fetch_code", default=None)
 
 
 def get_last_meta_fetch_error() -> Optional[str]:
@@ -29,6 +36,8 @@ _META_LEAD_FIELDS_BASIC = "id,created_time,field_data,form_id,ad_id,campaign_id"
 
 async def fetch_meta_lead(leadgen_id: str, page_access_token: str) -> Optional[Dict[str, Any]]:
     _last_meta_fetch_error.set(None)
+    _last_meta_fetch_retryable.set(False)
+    _last_meta_fetch_code.set(None)
     if not leadgen_id.isdigit():
         _last_meta_fetch_error.set("Invalid numeric leadgen_id.")
         return None
@@ -45,6 +54,9 @@ async def fetch_meta_lead(leadgen_id: str, page_access_token: str) -> Optional[D
                 error = (resp.json() or {}).get("error") or {}
             except ValueError:
                 error = {}
+            _last_meta_fetch_code.set(error.get("code"))
+            _last_meta_fetch_retryable.set(resp.status_code == 429 or resp.status_code >= 500
+                or error.get("code") in (1, 2, 4, 17, 32, 613) or error.get("is_transient") is True)
             msg = str(error.get("message") or "").strip()[:200]
             _last_meta_fetch_error.set(
                 f"HTTP {resp.status_code}"
@@ -61,15 +73,91 @@ async def fetch_meta_lead(leadgen_id: str, page_access_token: str) -> Optional[D
 
 async def ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_name=None,
                                        actor_email=None, auto_assign=False):
+    """Serialize the exact external lead across replicas, retries and duplicate notifications."""
+    from app.core.database import get_db, get_document_by_id
+    from app.models.facebook_raw_data import FacebookRawData
+    from app.services import meta_authorization
+    if not await meta_authorization.authorized_raw(raw, tenant_id):
+        return "failed", None, "Original Page connection is not authorized."
+    key = hashlib.sha256(f"{tenant_id}:{raw.page_id}:{raw.leadgen_id}".encode()).hexdigest()
+    owner = uuid4().hex
+    now = datetime.utcnow()
+    claims = get_db()["meta_event_claims"]
+    try:
+        await claims.update_one({"_id": key, "lease_until": {"$lte": now}},
+            {"$set": {"owner": owner, "lease_until": now + timedelta(minutes=3),
+                      "expires_at": now + timedelta(minutes=10)}}, upsert=True)
+    except DuplicateKeyError:
+        return "busy", None, "This lead is already being processed."
+    try:
+        current = await get_document_by_id(FacebookRawData, str(raw.id))
+        if not current or not await meta_authorization.authorized_raw(current, tenant_id):
+            return "failed", None, "Original Page connection is not authorized."
+        # Duplicate delivery after a successful import: no additional Graph API call.
+        previous = await FacebookRawData.find_one({
+            "authorized_tenant_id": tenant_id, "page_id": current.page_id,
+            "leadgen_id": current.leadgen_id, "connection_version": current.connection_version,
+            "distribution_status": {"$in": ["distributed", "auto_distributed", "duplicate"]},
+            "distributed_lead_id": {"$ne": None},
+        })
+        if previous:
+            from app.services.facebook_raw_service import clear_raw_payloads
+            clear_raw_payloads(current)
+            current.distribution_status = "duplicate"
+            current.graph_fetch_status = "fetched"
+            current.graph_fetched_at = previous.graph_fetched_at
+            current.distributed_tenant_id = tenant_id
+            current.distributed_company_name = previous.distributed_company_name
+            current.distributed_lead_id = previous.distributed_lead_id
+            current.distributed_at = datetime.utcnow()
+            current.retryable = False
+            current.next_attempt_at = None
+            await current.save()
+            return "duplicate", current.distributed_lead_id, "Lead already imported."
+        current.attempt_count += 1
+        current.retryable = False
+        current.next_attempt_at = None
+        await current.save()
+        try:
+            return await asyncio.wait_for(_ingest_authorized_meta_event(current, tenant_id,
+                actor_id=actor_id, actor_name=actor_name, actor_email=actor_email,
+                auto_assign=auto_assign), timeout=90)
+        except asyncio.TimeoutError:
+            await _record_meta_failure(current, retryable=True)
+            return "failed", None, "Meta lead import timed out. Retry scheduled."
+    finally:
+        await claims.delete_one({"_id": key, "owner": owner})
+
+
+async def _record_meta_failure(raw, *, retryable):
+    raw.graph_fetch_status = "failed"
+    raw.graph_fetch_error = "Lead import failed."
+    raw.distribution_status = "failed"
+    raw.retryable = bool(retryable and raw.attempt_count < 5)
+    raw.next_attempt_at = (datetime.utcnow() + timedelta(seconds=min(900, 30 * 2 ** raw.attempt_count))
+                           if raw.retryable else None)
+    raw.updated_at = datetime.utcnow()
+    await raw.save()
+
+
+async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_name=None,
+                                       actor_email=None, auto_assign=False):
     from app.services import meta_authorization
     tenant = await meta_authorization.authorized_raw(raw, tenant_id)
     if not tenant:
         return "failed", None, "Original Page connection is not authorized."
     from app.services.facebook_raw_service import clear_raw_payloads
     clear_raw_payloads(raw)
+    _last_meta_fetch_retryable.set(False)
+    _last_meta_fetch_code.set(None)
+    from app.services.meta_page_registry import record_health
     try:
-        lead_obj = await fetch_meta_lead(raw.leadgen_id or "", decrypt_str(tenant.integrations.facebook.api_key))
+        lead_obj = await fetch_meta_lead(raw.leadgen_id or "", decrypt_str(tenant.encrypted_token))
         if not lead_obj:
+            if _last_meta_fetch_code.get() in (190, 10, 200):
+                await record_health(tenant, "reconnect_required")
+            elif _last_meta_fetch_retryable.get():
+                await record_health(tenant, "temporary_error")
             raise ValueError("Graph lead fetch failed")
         if str(lead_obj.get("id")) != raw.leadgen_id:
             raise ValueError("Lead ID mismatch")
@@ -91,6 +179,7 @@ async def ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_n
         lead_obj.setdefault("ad_id", raw.ad_id)
         lead, is_dup = await process_and_save_lead(FacebookAdapter().parse_payload(lead_obj, tenant_id),
             actor_id=actor_id, actor_name=actor_name or "Meta integration", auto_assign=auto_assign)
+        await record_health(tenant, "healthy")
         raw.graph_fetch_status = "fetched"
         raw.graph_fetch_error = None
         raw.graph_fetched_at = datetime.utcnow()
@@ -103,13 +192,9 @@ async def ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_n
         raw.updated_at = datetime.utcnow()
         await raw.save()
         return ("duplicate" if is_dup else "created"), str(lead.id), "Lead imported into its authorized workspace."
-    except Exception:
+    except Exception as exc:
         logger.warning("Meta import failed (tenant=%s)", tenant_id)
-        raw.graph_fetch_status = "failed"
-        raw.graph_fetch_error = "Lead import failed."
-        raw.distribution_status = "failed"
-        raw.updated_at = datetime.utcnow()
-        await raw.save()
+        await _record_meta_failure(raw, retryable=isinstance(exc, (httpx.HTTPError, asyncio.TimeoutError)) or (isinstance(exc, HTTPException) and exc.status_code in (409, 429, 503)) or _last_meta_fetch_retryable.get())
         return "failed", None, "Lead import failed. Check Page connection and permissions."
 
 
@@ -149,6 +234,33 @@ def _indiamart_time(dt: datetime) -> str:
 
 
 async def sync_indiamart_for_tenant(tenant: Tenant) -> Tuple[int, int, str]:
+    """A shared claim prevents scheduled and manually triggered pulls from overlapping."""
+    from app.core.database import get_db, get_document_by_id
+    from app.core.deps import INACTIVE_TENANT_STATUSES
+    tid = str(tenant.id)
+    current = await get_document_by_id(Tenant, tid)
+    if not current or (current.status or "ACTIVE").upper() in INACTIVE_TENANT_STATUSES:
+        return 0, 0, "Company is inactive."
+    cfg = current.integrations.indiamart
+    if not cfg.is_enabled or not (decrypt_str(cfg.crm_key) or decrypt_str(cfg.api_key)):
+        return 0, 0, "IndiaMART integration is disabled or the CRM key is missing."
+    claims = get_db()["indiamart_sync_claims"]
+    now = datetime.utcnow()
+    owner = uuid4().hex
+    try:
+        await claims.update_one({"_id": tid, "next_allowed_at": {"$lte": now}, "lease_until": {"$lte": now}},
+            {"$set": {"owner": owner, "next_allowed_at": now + timedelta(minutes=5),
+                      "lease_until": now + timedelta(minutes=15), "expires_at": now + timedelta(days=1)}},
+            upsert=True)
+    except DuplicateKeyError:
+        return 0, 0, "IndiaMART sync is already running or was attempted within the last 5 minutes."
+    try:
+        return await _sync_indiamart_for_tenant(current)
+    finally:
+        await claims.update_one({"_id": tid, "owner": owner}, {"$set": {"lease_until": datetime.utcnow()}})
+
+
+async def _sync_indiamart_for_tenant(tenant: Tenant) -> Tuple[int, int, str]:
     """
     Pulls leads since the last successful sync (max 7-day window allowed by IndiaMART).
     Returns (created, duplicates, status_message).
@@ -186,6 +298,13 @@ async def sync_indiamart_for_tenant(tenant: Tenant) -> Tuple[int, int, str]:
         await _save_sync_state(tenant, None, message)
         return 0, 0, message
 
+    from app.core.database import get_document_by_id
+    from app.core.deps import INACTIVE_TENANT_STATUSES
+    current = await get_document_by_id(Tenant, str(tenant.id))
+    if (not current or (current.status or "ACTIVE").upper() in INACTIVE_TENANT_STATUSES
+            or not current.integrations.indiamart.is_enabled
+            or (decrypt_str(current.integrations.indiamart.crm_key) or decrypt_str(current.integrations.indiamart.api_key)) != crm_key):
+        return 0, 0, "IndiaMART configuration changed during sync. No fetched leads were imported."
     adapter = IndiaMARTAdapter()
     records = [r for r in extract_indiamart_records(data) if r.get("UNIQUE_QUERY_ID")]
     bulk = len(records) > 5

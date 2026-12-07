@@ -1,7 +1,7 @@
 """CSV export/import for leads with spreadsheet formula-injection protection."""
 import csv
 import io
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, AsyncIterable, Dict, Iterable, List, Tuple
 
 EXPORT_COLUMNS = [
     ("full_name", "Name"), ("phone", "Phone"), ("email", "Email"), ("company_name", "Company"),
@@ -38,6 +38,26 @@ def leads_to_csv_rows(leads: Iterable[Dict[str, Any]]) -> Iterable[str]:
         buffer.seek(0)
         buffer.truncate(0)
         writer.writerow([neutralize(lead.get(key)) for key, _ in EXPORT_COLUMNS])
+        yield buffer.getvalue()
+
+
+async def leads_to_csv_stream(leads: AsyncIterable[Dict[str, Any]]):
+    """Keep the CSV header, BOM and formula protection while streaming bounded batches."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([label for _, label in EXPORT_COLUMNS])
+    yield "\ufeff" + buffer.getvalue()
+    buffer.seek(0)
+    buffer.truncate(0)
+    count = 0
+    async for lead in leads:
+        writer.writerow([neutralize(lead.get(key)) for key, _ in EXPORT_COLUMNS])
+        count += 1
+        if count % 200 == 0:
+            yield buffer.getvalue()
+            buffer.seek(0)
+            buffer.truncate(0)
+    if buffer.tell():
         yield buffer.getvalue()
 
 

@@ -1,4 +1,5 @@
 from uuid import uuid4
+from contextlib import nullcontext
 import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -10,7 +11,7 @@ from pydantic import BaseModel, Field
 from app.core import rate_limiter
 from app.core.audit import audit
 from app.core.crypto import decrypt_str, encrypt_str, looks_masked, mask_secret
-from app.core.database import get_document_by_id
+from app.core.database import get_document_by_id, save_tenant_changes
 from app.core.deps import AuthContext, get_current_user, invalidate_tenant_cache, require_permission, resolve_tenant_id
 from app.core.gst import IFSC_RE, PAN_RE, PINCODE_RE, gstin_error, normalize_gstin, resolve_state_code, state_name
 from app.core.security import verify_password
@@ -22,6 +23,7 @@ from app.models.tenant import (
     generate_webhook_token, get_default_pipeline_stages,
 )
 from app.services.integration_service import sync_indiamart_for_tenant
+from app.services import meta_page_registry
 
 router = APIRouter(prefix="/tenants", tags=["Company Configuration"])
 
@@ -204,9 +206,10 @@ async def update_pipeline_stages(tenant_id: str, payload: UpdatePipelineStagesRe
                 detail=f"{in_use} lead(s) are still in the stage(s) being removed ({', '.join(sorted(removed))}). "
                        "Move them to another stage first.",
             )
+    previous = tenant.model_dump()
     tenant.pipeline_stages = stages
     tenant.updated_at = datetime.utcnow()
-    await tenant.save()
+    await save_tenant_changes(tenant, previous)
     await audit("tenant.stages_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant", entity_id=str(tenant.id),
                 details={"stages": ", ".join(s.id for s in stages)})
     return {"status": "success", "message": "Pipeline stages updated successfully", "stages": stages}
@@ -216,9 +219,16 @@ async def update_pipeline_stages(tenant_id: str, payload: UpdatePipelineStagesRe
 async def get_tenant_integrations(tenant_id: str, ctx: AuthContext = Depends(require_permission("settings_manage"))):
     """Integration settings. API keys / secrets are masked; inbound webhook tokens are shown so they can be configured."""
     tenant = await _get_tenant(ctx, tenant_id)
+    previous = tenant.integrations.model_dump()
     if _ensure_tokens(tenant):
-        tenant.updated_at = datetime.utcnow()
-        await tenant.save()
+        for provider, fields in tenant.integrations.model_dump().items():
+            for key in ("webhook_token", "verify_token", "secret_key"):
+                if not previous[provider].get(key) and fields.get(key):
+                    path = f"integrations.{provider}.{key}"
+                    await Tenant.get_motor_collection().update_one(
+                        {"_id": tenant.id, "$or": [{path: None}, {path: ""}]},
+                        {"$set": {path: fields[key]}})
+        tenant = await _get_tenant(ctx, tenant_id)
     return {
         "status": "success",
         "company_name": tenant.company_name,
@@ -231,58 +241,79 @@ async def get_tenant_integrations(tenant_id: str, ctx: AuthContext = Depends(req
 async def update_tenant_integrations(tenant_id: str, payload: UpdateIntegrationsRequest,
                                      ctx: AuthContext = Depends(require_permission("settings_manage"))):
     tenant = await _get_tenant(ctx, tenant_id)
-    _ensure_tokens(tenant)
-    changed: List[str] = []
-    for provider, conf in payload.integrations.items():
-        if provider not in PROVIDERS or not isinstance(conf, dict):
-            continue
-        cfg: IntegrationConfig = getattr(tenant.integrations, provider)
-        # only real changes are applied and written to the audit trail (never the secret values themselves)
-        for flag in ("is_enabled", "auto_sync"):
-            if flag in conf and bool(conf[flag]) != bool(getattr(cfg, flag)):
-                setattr(cfg, flag, bool(conf[flag]))
-                if provider == "facebook" and flag == "is_enabled":
-                    cfg.connection_id = uuid4().hex
-                changed.append(f"{provider}.{flag}={bool(conf[flag])}")
-        if "account_id" in conf:
-            account_id = clean_text(conf["account_id"], 100)
-            if account_id != cfg.account_id:
-                if provider == "facebook" and cfg.connected_via == "oauth":
-                    raise HTTPException(status_code=409, detail="This company is connected through Facebook sign-in. "
-                                                                "Disconnect the Page first to change these values by hand.")
-                cfg.account_id = account_id
-                changed.append(f"{provider}.account_id")
-        if "allowed_domains" in conf:
-            domains = _clean_domains(conf["allowed_domains"])
-            if domains != list(cfg.allowed_domains or []):
-                cfg.allowed_domains = domains
-                changed.append(f"{provider}.allowed_domains")
-        for field in MASKED_FIELDS:
-            if field not in conf or (provider == "website" and field == "secret_key"):
-                continue  # the website signing secret is only ever generated by the server
-            value = conf[field]
-            if value is None or looks_masked(value):
-                continue  # unchanged
-            text = str(value).strip()
-            if len(text) > 1000:
-                raise HTTPException(status_code=400, detail=f"{provider}.{field} is too long.")
-            if text == (decrypt_str(getattr(cfg, field)) or ""):
-                continue  # same value as stored: nothing to do, nothing to record
-            if provider == "facebook" and field in ("api_key", "secret_key"):
-                if cfg.connected_via == "oauth":
-                    raise HTTPException(status_code=409, detail="This company is connected through Facebook sign-in. "
-                                                                "Disconnect the Page first to enter the tokens by hand.")
-                cfg.connected_via = "manual"
-            setattr(cfg, field, encrypt_str(text) if text else None)
-            changed.append(f"{provider}.{field}")
-        if provider == "indiamart" and cfg.status == "Error" and any(c.startswith("indiamart.") for c in changed):
-            cfg.status = "Configured"
-    tenant.updated_at = datetime.utcnow()
-    await tenant.save()
-    await audit("tenant.integrations_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
-                entity_id=str(tenant.id), details={"changed": ", ".join(sorted(set(changed)))})
-    return {"status": "success", "message": "Lead integrations updated successfully",
-            "integrations": serialize_integrations(tenant)}
+    async with meta_page_registry.tenant_operation(str(tenant.id)):
+        tenant = await _get_tenant(ctx, tenant_id)
+        previous = tenant.integrations.model_dump()
+        _ensure_tokens(tenant)
+        changed: List[str] = []
+        for provider, conf in payload.integrations.items():
+            if provider not in PROVIDERS or not isinstance(conf, dict):
+                continue
+            cfg: IntegrationConfig = getattr(tenant.integrations, provider)
+            # only real changes are applied and written to the audit trail (never the secret values themselves)
+            for flag in ("is_enabled", "auto_sync"):
+                if flag in conf and bool(conf[flag]) != bool(getattr(cfg, flag)):
+                    setattr(cfg, flag, bool(conf[flag]))
+                    if provider == "facebook" and flag == "is_enabled":
+                        cfg.connection_id = uuid4().hex
+                        cfg.meta_epoch = uuid4().hex
+                        cfg.meta_epoch_at = datetime.utcnow()
+                    changed.append(f"{provider}.{flag}={bool(conf[flag])}")
+            if "account_id" in conf:
+                account_id = clean_text(conf["account_id"], 100)
+                if account_id != cfg.account_id:
+                    if provider == "facebook" and cfg.connected_via == "oauth":
+                        raise HTTPException(status_code=409, detail="This company is connected through Facebook sign-in. "
+                                                                    "Disconnect the Page first to change these values by hand.")
+                    cfg.account_id = account_id
+                    changed.append(f"{provider}.account_id")
+            if "allowed_domains" in conf:
+                domains = _clean_domains(conf["allowed_domains"])
+                if domains != list(cfg.allowed_domains or []):
+                    cfg.allowed_domains = domains
+                    changed.append(f"{provider}.allowed_domains")
+            for field in MASKED_FIELDS:
+                if field not in conf or (provider == "website" and field == "secret_key"):
+                    continue  # the website signing secret is only ever generated by the server
+                value = conf[field]
+                if value is None or looks_masked(value):
+                    continue  # unchanged
+                text = str(value).strip()
+                if len(text) > 1000:
+                    raise HTTPException(status_code=400, detail=f"{provider}.{field} is too long.")
+                if text == (decrypt_str(getattr(cfg, field)) or ""):
+                    continue  # same value as stored: nothing to do, nothing to record
+                if provider == "facebook" and field in ("api_key", "secret_key"):
+                    if cfg.connected_via == "oauth":
+                        raise HTTPException(status_code=409, detail="This company is connected through Facebook sign-in. "
+                                                                    "Disconnect the Page first to enter the tokens by hand.")
+                    cfg.connected_via = "manual"
+                setattr(cfg, field, encrypt_str(text) if text else None)
+                changed.append(f"{provider}.{field}")
+            if provider == "indiamart" and cfg.status == "Error" and any(c.startswith("indiamart.") for c in changed):
+                cfg.status = "Configured"
+        fb = tenant.integrations.facebook
+        manual_page = fb.account_id if fb.connected_via == "manual" and "facebook" in payload.integrations else None
+        async with (meta_page_registry.page_operation(manual_page) if manual_page else nullcontext()):
+            if fb.connected_via == "manual" and fb.account_id and ("facebook" in payload.integrations):
+                owner = await meta_page_registry.pages().find_one({"_id": fb.account_id})
+                if owner or await Tenant.find_one({"integrations.facebook.account_id": fb.account_id,
+                        "integrations.facebook.connected_via": {"$in": ["manual", "oauth"]}, "_id": {"$ne": tenant.id}}):
+                    raise meta_page_registry.conflict()
+            # Write only changed integration fields so unrelated settings and background sync
+            # cannot overwrite each other with stale copies of the tenant document.
+            current = tenant.integrations.model_dump()
+            fields = {"updated_at": datetime.utcnow()}
+            for provider, values in current.items():
+                for key, value in values.items():
+                    if value != previous[provider][key]:
+                        fields[f"integrations.{provider}.{key}"] = value
+            await Tenant.get_motor_collection().update_one({"_id": tenant.id}, {"$set": fields})
+        tenant = await _get_tenant(ctx, tenant_id)
+        await audit("tenant.integrations_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
+                    entity_id=str(tenant.id), details={"changed": ", ".join(sorted(set(changed)))})
+        return {"status": "success", "message": "Lead integrations updated successfully",
+                "integrations": serialize_integrations(tenant)}
 
 
 @router.post("/{tenant_id}/integrations/regenerate-keys")
@@ -292,6 +323,7 @@ async def regenerate_integration_keys(tenant_id: str, provider: str = "website",
     if provider not in PROVIDERS:
         raise HTTPException(status_code=400, detail=f"Unsupported provider '{provider}'.")
     tenant = await _get_tenant(ctx, tenant_id)
+    previous = tenant.model_dump()
     _ensure_tokens(tenant)
     cfg: IntegrationConfig = getattr(tenant.integrations, provider)
     result: Dict[str, Any] = {"status": "success", "provider": provider}
@@ -307,7 +339,7 @@ async def regenerate_integration_keys(tenant_id: str, provider: str = "website",
         cfg.verify_token = encrypt_str(verify)
         result["verify_token"] = verify
     tenant.updated_at = datetime.utcnow()
-    await tenant.save()
+    await save_tenant_changes(tenant, previous)
     await audit("tenant.integration_keys_rotated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
                 entity_id=str(tenant.id), details={"provider": provider})
     result["message"] = "Credentials regenerated. Update the provider / your website with the new values."
@@ -328,6 +360,8 @@ async def reveal_integration_secrets(tenant_id: str, payload: RevealSecretsReque
                     details={"provider": payload.provider})
         raise HTTPException(status_code=403, detail="Password is incorrect.")
     cfg: IntegrationConfig = getattr(tenant.integrations, payload.provider)
+    if payload.provider == "facebook" and cfg.connected_via == "oauth":
+        raise HTTPException(status_code=409, detail="Facebook OAuth tokens are managed securely by the application. Use Reconnect to refresh authorization.")
     await audit("tenant.integration_secret_revealed", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
                 entity_id=str(tenant.id), details={"provider": payload.provider})
     return {"provider": payload.provider, **{f: decrypt_str(getattr(cfg, f)) for f in MASKED_FIELDS}}
@@ -346,6 +380,7 @@ async def sync_indiamart_now(tenant_id: str, ctx: AuthContext = Depends(require_
 async def update_tenant_profile(tenant_id: str, payload: UpdateTenantProfileRequest,
                                 ctx: AuthContext = Depends(require_permission("settings_manage"))):
     tenant = await _get_tenant(ctx, tenant_id)
+    previous = tenant.model_dump()
     data = payload.model_dump(exclude_unset=True)
 
     if "company_name" in data:
@@ -420,7 +455,7 @@ async def update_tenant_profile(tenant_id: str, payload: UpdateTenantProfileRequ
         )
 
     tenant.updated_at = datetime.utcnow()
-    await tenant.save()
+    await save_tenant_changes(tenant, previous)
     invalidate_tenant_cache(str(tenant.id))
     await audit("tenant.profile_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant", entity_id=str(tenant.id),
                 details={"fields": ", ".join(sorted(data.keys()))})

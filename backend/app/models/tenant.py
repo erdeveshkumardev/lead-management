@@ -60,6 +60,8 @@ class IntegrationConfig(BaseModel):
     page_name: Optional[str] = None  # Meta: name of the connected Facebook Page
     connected_via: Optional[str] = None  # Meta: "oauth" (Connect with Facebook) or "manual" (pasted tokens)
     connection_id: Optional[str] = None  # server-generated Meta connection generation
+    meta_epoch: Optional[str] = None  # rotates on workspace pause/resume or suspension
+    meta_epoch_at: Optional[datetime] = None
     auto_sync: bool = True
     last_sync_at: Optional[datetime] = None
     last_sync_status: Optional[str] = None

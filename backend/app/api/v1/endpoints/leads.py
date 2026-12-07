@@ -253,11 +253,13 @@ async def export_leads_csv(
     await rate_limiter.enforce(f"export:{ctx.user_id}", 5, 300, "Export limit reached. Please try again in a few minutes.")
     query = _build_list_query(ctx, tid, stage=stage, source=source, category=category, assigned_to=assigned_to,
                               date_filter=date_filter, start_date=start_date, end_date=end_date, search=search)
-    rows = await find_lead_summaries(query, limit=50_000)
-    await audit("lead.exported", ctx=ctx, tenant_id=tid, entity_type="lead", details={"rows": len(rows)})
+    total = await Lead.get_motor_collection().count_documents(query, limit=50_000)
+    await audit("lead.exported", ctx=ctx, tenant_id=tid, entity_type="lead", details={"rows": total})
+
+    from app.services.lead_service import iter_lead_summaries
     filename = f"leads_{local_today().isoformat()}.csv"
     return StreamingResponse(
-        csv_service.leads_to_csv_rows(rows), media_type="text/csv; charset=utf-8",
+        csv_service.leads_to_csv_stream(iter_lead_summaries(query, limit=50_000)), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
@@ -419,19 +421,32 @@ async def send_followup_whatsapp_alerts(tenant_id: Optional[str] = None, staff_u
             unassigned += 1
 
     results: List[Dict[str, Any]] = []
-    notified = 0
-    for user_id, staff_leads in by_staff.items():
+
+    async def notify_member(user_id, staff_leads):
         member = await get_document_by_id(User, user_id)
         if not member or member.tenant_id != tid or not member.is_active:
-            continue
-        outcome = await NotificationService.notify_staff_pending_followups(tenant, member, staff_leads)
-        results.append({
+            return None
+        # Repeated or concurrent requests must not spam a staff member.
+        allowed = await rate_limiter.hit(f"fu-recipient:{tid}:{user_id}", 1, 60)
+        if not allowed:
+            outcome = {"status": "skipped", "message": "A reminder was requested recently. Try again in a minute."}
+        else:
+            try:
+                outcome = await NotificationService.notify_staff_pending_followups(tenant, member, staff_leads)
+            except Exception:
+                outcome = {"status": "error", "message": "Reminder could not be sent. Check the gateway settings."}
+        return {
             "staff_id": user_id, "staff_name": member.full_name, "phone": member.whatsapp_number or member.phone,
             "pending_count": len(staff_leads), "status": outcome.get("status"),
             "whatsapp_link": outcome.get("whatsapp_link"), "message": outcome.get("message"),
-        })
-        if outcome.get("status") in ("success", "simulated"):
-            notified += 1
+        }
+
+    # Bounded fan-out, retaining the existing per-recipient response contract.
+    items = list(by_staff.items())
+    for offset in range(0, len(items), 4):
+        batch = await asyncio.gather(*(notify_member(uid, rows) for uid, rows in items[offset:offset + 4]))
+        results.extend(row for row in batch if row is not None)
+    notified = sum(row["status"] in ("success", "simulated") for row in results)
     await audit("lead.followup_alerts_sent", ctx=ctx, tenant_id=tid, details={"staff": notified, "pending_leads": len(leads)})
     return {
         "status": "success",

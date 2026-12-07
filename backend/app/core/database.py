@@ -90,6 +90,8 @@ async def init_db(max_retries: int = 5, retry_delay: float = 2.0, client: Option
                 await db_client.admin.command("ping")
             await init_beanie(database=db_client[settings.DATABASE_NAME], document_models=DOCUMENT_MODELS)
             await ensure_meta_page_index(db_client[settings.DATABASE_NAME])
+            from app.services.meta_page_registry import initialize
+            await initialize(db_client[settings.DATABASE_NAME])
             _is_db_initialized = True
             logger.info("MongoDB connected and Beanie initialised (database=%s)", settings.DATABASE_NAME)
             return
@@ -132,3 +134,30 @@ async def get_document_by_id(model_cls: Type[T], doc_id: Optional[str]) -> Optio
     if not ObjectId.is_valid(value):
         return None
     return await model_cls.get(ObjectId(value))
+
+
+async def save_tenant_changes(tenant, before: dict) -> None:
+    """Persist only modified fields, not a stale copy of unrelated integrations.
+
+    Take before = tenant.model_dump() immediately after loading a tenant.
+    Nested integration/communication settings are patched field by field.
+    """
+    after = tenant.model_dump()
+    changed = {}
+
+    def diff(prefix, old, new):
+        if isinstance(old, dict) and isinstance(new, dict):
+            for key, value in new.items():
+                diff(f"{prefix}.{key}" if prefix else key, old.get(key), value)
+        elif old != new:
+            changed[prefix] = new
+
+    for key, value in after.items():
+        if key in ("id", "revision_id"):
+            continue
+        if key in ("integrations", "communication_settings"):
+            diff(key, before.get(key, {}), value)
+        elif before.get(key) != value:
+            changed[key] = value
+    if changed:
+        await tenant.get_motor_collection().update_one({"_id": tenant.id}, {"$set": changed})

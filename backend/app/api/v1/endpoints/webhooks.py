@@ -130,6 +130,10 @@ async def _ingest(provider: str, tenant: Tenant, records) -> Dict[str, Any]:
             created += int(not is_dup)
         except ValueError:
             rejected += 1
+        except HTTPException as exc:
+            if exc.status_code in (409, 429, 503):
+                raise HTTPException(status_code=503, detail="Lead ingestion is busy. Please retry.", headers={"Retry-After": "2"})
+            raise
         except Exception:
             rejected += 1
             logger.exception("Failed to ingest %s lead for tenant %s", provider, tenant.id)
@@ -306,7 +310,7 @@ async def website_form_capture(tenant_id: str, request: Request, token: Optional
 
 
 # ----------------------------------------------------------------- Meta: one app for every company
-async def _tenant_for_meta_page(page_id: str) -> Optional[Tenant]:
+async def _tenant_for_meta_page(page_id: str) -> Optional[meta_authorization.AuthorizedPage]:
     """The company that connected this Facebook Page through "Connect with Facebook" (if it is still active)."""
     return await meta_authorization.authorized_page(page_id)
 
@@ -353,7 +357,7 @@ async def meta_platform_webhook(request: Request, background_tasks: BackgroundTa
             and leadgen_id.isdigit()) else None
         if tenant and not meta_authorization.event_after_connection(tenant, event.get("event_time")):
             tenant = None
-        page_token = decrypt_str(tenant.integrations.facebook.api_key) if tenant else None
+        page_token = decrypt_str(tenant.encrypted_token) if tenant else None
         can_fetch_graph = field == "leadgen" and bool(leadgen_id) and bool(page_token)
         initial_fetch_status = (
             "not_fetched" if can_fetch_graph
@@ -371,14 +375,7 @@ async def meta_platform_webhook(request: Request, background_tasks: BackgroundTa
         raw_stored += 1
 
         if tenant and can_fetch_graph:
-            background_tasks.add_task(
-                process_meta_leadgen,
-                str(tenant.id),
-                page_token,
-                {**value, "page_id": page_id},
-                raw_record_id=str(raw_doc.id),
-                tenant_name=tenant.company_name,
-            )
+            # The persisted raw delivery is the durable job; the worker retrieves it.
             handled += 1
         else:
             unmapped += 1

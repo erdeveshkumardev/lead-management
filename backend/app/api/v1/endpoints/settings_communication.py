@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from app.core import rate_limiter
 from app.core.audit import audit
 from app.core.crypto import encrypt_str, looks_masked, mask_secret
-from app.core.database import get_document_by_id
+from app.core.database import get_document_by_id, save_tenant_changes
 from app.core.deps import AuthContext, require_permission, resolve_tenant_id
 from app.core.net import UnsafeDestination, validate_public_url, validate_smtp_host
 from app.core.timeutil import local_now
@@ -126,6 +126,7 @@ async def get_communication_settings(tenant_id: Optional[str] = None,
 async def update_communication_settings(payload: UpdateCommunicationSettingsRequest, tenant_id: Optional[str] = None,
                                         ctx: AuthContext = Depends(require_permission("settings_manage"))):
     tenant = await _tenant(ctx, tenant_id)
+    previous = tenant.model_dump()
     comm = tenant.communication_settings
     changed = []
     for channel in ("sms", "whatsapp", "email"):
@@ -134,7 +135,7 @@ async def update_communication_settings(payload: UpdateCommunicationSettingsRequ
             await _apply(channel, getattr(comm, channel), updates)
             changed.append(channel)
     tenant.updated_at = datetime.utcnow()
-    await tenant.save()
+    await save_tenant_changes(tenant, previous)
     await audit("tenant.communication_settings_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
                 entity_id=str(tenant.id), details={"channels": ", ".join(changed)})
     return {"status": "success", "message": "Communication API settings updated successfully",

@@ -38,6 +38,12 @@ async def ensure_indexes() -> None:
     db = get_db()
     specs = [
         ("refresh_sessions", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "session_ttl"}),
+        ("lead_ingestion_claims", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "lead_ingestion_claim_ttl"}),
+        ("meta_event_claims", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "meta_event_claim_ttl"}),
+        ("indiamart_sync_claims", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "indiamart_claim_ttl"}),
+        ("tenants", [("created_at", DESCENDING), ("_id", DESCENDING)], {"name": "tenant_directory_order"}),
+        ("tenants", [("integrations.facebook.account_id", ASCENDING), ("integrations.facebook.connected_via", ASCENDING)], {"name": "meta_legacy_page_lookup"}),
+        ("tenants", [("integrations.indiamart.is_enabled", ASCENDING), ("integrations.indiamart.auto_sync", ASCENDING), ("status", ASCENDING)], {"name": "indiamart_sync_candidates"}),
         ("rate_limits", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "rate_limit_ttl"}),
         ("audit_logs", [("created_at", ASCENDING)],
          {"expireAfterSeconds": settings.AUDIT_RETENTION_DAYS * 86400, "name": "audit_ttl"}),

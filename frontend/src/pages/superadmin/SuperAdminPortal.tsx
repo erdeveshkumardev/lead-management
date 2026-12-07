@@ -31,6 +31,12 @@ export const SuperAdminPortal: React.FC = () => {
   const [companies, setCompanies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
+  const [companyTotal, setCompanyTotal] = useState(0);
+  const [statusFilter, setStatusFilter] = useState('');
+  const [directoryRefresh, setDirectoryRefresh] = useState(0);
+  const [directoryError, setDirectoryError] = useState('');
+  const pageSize = 25;
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [selectedCompanyForLimit, setSelectedCompanyForLimit] = useState<any>(null);
 
@@ -81,23 +87,43 @@ export const SuperAdminPortal: React.FC = () => {
   const [isUpdating, setIsUpdating] = useState(false);
 
   const loadData = async () => {
-    setLoading(true);
-    const [statsRes, compRes, mastersRes] = await Promise.all([
+    setDirectoryRefresh(n => n + 1);
+    const [statsRes, mastersRes] = await Promise.all([
       api.getSuperAdminStats(),
-      api.getSuperAdminCompanies(),
       api.getGlobalMasters(),
     ]);
     if (isApiError(statsRes)) setErrorMsg(apiMessage(statsRes, 'Platform statistics could not be loaded.'));
     else setStats(statsRes);
-    setCompanies(Array.isArray(compRes) ? compRes : []);
     const cities: any[] = Array.isArray((mastersRes as any)?.city) ? (mastersRes as any).city : [];
     setCitiesList([...cities].sort((a: any, b: any) => String(a.name).localeCompare(String(b.name))));
-    setLoading(false);
   };
 
+  useEffect(() => { void loadData(); }, []);
+
   useEffect(() => {
-    loadData();
-  }, []);
+    let cancelled = false;
+    setLoading(true);
+    setDirectoryError('');
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.getSuperAdminCompaniesPage({ skip: page * pageSize, limit: pageSize, search: search.trim() || undefined, status: statusFilter || undefined });
+        if (cancelled) return;
+        if (isApiError(res)) {
+          setDirectoryError(apiMessage(res, 'Could not load the company directory.'));
+          return;
+        }
+        setCompanies(Array.isArray(res.items) ? res.items : []);
+        setCompanyTotal(Number(res.total) || 0);
+        const lastPage = Math.max(0, Math.ceil((Number(res.total) || 0) / pageSize) - 1);
+        if (page > lastPage) setPage(lastPage);
+      } catch {
+        if (!cancelled) setDirectoryError('Could not load the company directory. Please retry.');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, 250);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [page, search, statusFilter, directoryRefresh]);
 
   const flash = (message: string) => {
     setSuccessMsg(message);
@@ -287,11 +313,7 @@ export const SuperAdminPortal: React.FC = () => {
     loadData();
   };
 
-  const filteredCompanies = companies.filter((c) =>
-    c.company_name?.toLowerCase().includes(search.toLowerCase()) ||
-    (c.email && c.email.toLowerCase().includes(search.toLowerCase())) ||
-    (c.city && c.city.toLowerCase().includes(search.toLowerCase()))
-  );
+
 
   return (
     <div className="space-y-6">
@@ -382,7 +404,7 @@ export const SuperAdminPortal: React.FC = () => {
             </div>
           </div>
           <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-black text-slate-900">{stats?.total_companies || companies.length}</span>
+            <span className="text-2xl font-black text-slate-900">{stats?.total_companies ?? companyTotal}</span>
             <span className="text-xs text-emerald-600 font-bold">{stats?.active_companies || companies.filter(c => c.status === 'ACTIVE').length} Active</span>
           </div>
         </div>
@@ -438,21 +460,26 @@ export const SuperAdminPortal: React.FC = () => {
             <p className="text-xs text-slate-500">Edit company profiles, activate/inactivate tenants, and view API integrations.</p>
           </div>
 
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <select aria-label="Filter company status" value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setPage(0); }} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"><option value="">All statuses</option><option value="ACTIVE">Active</option><option value="TRIAL">Trial</option><option value="SUSPENDED">Suspended</option></select>
           <div className="relative w-full sm:w-72">
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <input
               type="text"
               placeholder="Search company or admin email..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => { setSearch(e.target.value); setPage(0); }}
               className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
             />
           </div>
+          </div>
         </div>
 
-        {loading ? (
+        {directoryError ? (
+          <div role="alert" className="p-6 text-center text-sm text-rose-700">{directoryError} <button type="button" onClick={() => setDirectoryRefresh(n => n + 1)} className="ml-2 font-bold underline">Retry</button></div>
+        ) : loading ? (
           <div className="py-20 text-center text-slate-400 text-xs">Loading companies directory...</div>
-        ) : filteredCompanies.length === 0 ? (
+        ) : companies.length === 0 ? (
           <div className="py-20 text-center text-slate-400 text-xs space-y-2">
             <Building2 className="h-10 w-10 mx-auto text-slate-300" />
             <p>No companies found.</p>
@@ -472,7 +499,7 @@ export const SuperAdminPortal: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredCompanies.map((c) => {
+                {companies.map((c) => {
                   const usedPct = c.max_users_limit > 0 ? (c.current_users / c.max_users_limit) * 100 : 0;
                   const isFull = c.current_users >= c.max_users_limit;
                   const isActive = c.status === 'ACTIVE';
@@ -595,6 +622,10 @@ export const SuperAdminPortal: React.FC = () => {
             </table>
           </div>
         )}
+        {!directoryError && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/70 px-5 py-3 text-xs text-slate-600">
+          <span>{companyTotal ? page * pageSize + 1 : 0}–{Math.min((page + 1) * pageSize, companyTotal)} of {companyTotal.toLocaleString()} companies</span>
+          <div className="flex items-center gap-2"><button type="button" disabled={loading || page === 0} onClick={() => setPage(n => Math.max(0, n - 1))} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold disabled:opacity-40">Previous</button><span>Page {page + 1} of {Math.max(1, Math.ceil(companyTotal / pageSize))}</span><button type="button" disabled={loading || (page + 1) * pageSize >= companyTotal} onClick={() => setPage(n => n + 1)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold disabled:opacity-40">Next</button></div>
+        </div>}
       </div>
 
       {/* MODAL 1: Full Edit Company Modal */}

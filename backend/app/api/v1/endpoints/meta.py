@@ -14,7 +14,7 @@ from uuid import uuid4
 from pymongo.errors import DuplicateKeyError
 import re
 from datetime import datetime, timedelta
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, List
 from urllib.parse import urlencode
 
 import jwt
@@ -32,7 +32,7 @@ from app.core.security import constant_time_equals
 from app.models.meta_connection import MetaPendingConnection
 from app.models.tenant import Tenant, generate_verify_token
 from app.models.user import User
-from app.services import meta_service
+from app.services import meta_service, meta_page_registry
 from app.services.meta_service import MetaError
 
 logger = logging.getLogger("app.meta")
@@ -159,7 +159,11 @@ async def test_platform_settings(ctx: AuthContext = Depends(superadmin)):
 
 # =============================================================== company (Connect with Facebook)
 class SelectPageRequest(BaseModel):
-    page_id: str = Field(min_length=1, max_length=40)
+    page_id: str = Field(min_length=1, max_length=40, pattern=r"^[0-9]+$")
+
+
+class SelectPagesRequest(BaseModel):
+    page_ids: List[str] = Field(min_length=1, max_length=10)
 
 
 async def _company_tenant(ctx: AuthContext) -> Tenant:
@@ -170,22 +174,25 @@ async def _company_tenant(ctx: AuthContext) -> Tenant:
     return tenant
 
 
-def _connection_view(tenant: Tenant) -> Dict[str, Any]:
+async def _connection_view(tenant: Tenant) -> Dict[str, Any]:
     fb = tenant.integrations.facebook
-    via_login = fb.connected_via == "oauth" and bool(fb.api_key and fb.account_id)
+    rows = await meta_page_registry.connected_pages(str(tenant.id))
+    primary = next((row for row in rows if row["_id"] == fb.account_id), rows[0] if rows else None)
     return {
-        "connected": via_login,
-        "page_id": fb.account_id if via_login else None,
-        "page_name": fb.page_name if via_login else None,
-        "connected_via": fb.connected_via,
+        "connected": bool(rows),
+        "page_id": primary["_id"] if primary else None,
+        "page_name": primary["name"] if primary else None,
+        "connected_via": "oauth" if rows else fb.connected_via,
         "is_enabled": fb.is_enabled,
+        "connected_pages": [meta_page_registry.public_page(row, fb.is_enabled) for row in rows],
+        "unfinished_pages": [{"page_id": row["_id"], "page_name": row["name"], "state": row["state"]}
+                             for row in await meta_page_registry.unfinished_pages(str(tenant.id))],
     }
 
-
-async def _pending_pages(tenant_id: str):
-    pending = await MetaPendingConnection.find_one({"tenant_id": tenant_id})
+async def _pending_pages(tenant_id: str, user_id: str):
+    pending = await MetaPendingConnection.find_one({"tenant_id": tenant_id, "user_id": user_id})
     if pending and pending.expires_at <= datetime.utcnow():
-        await pending.delete()
+        await MetaPendingConnection.get_motor_collection().delete_one({"_id": pending.id, "session_id": pending.session_id})
         return None
     return pending
 
@@ -194,11 +201,29 @@ async def _pending_pages(tenant_id: str):
 async def meta_status(ctx: AuthContext = Depends(company_settings)):
     tenant = await _company_tenant(ctx)
     cfg = await meta_service.get_platform_config()
-    pending = await _pending_pages(str(tenant.id))
-    pages = [{"id": p["id"], "name": p["name"]} for p in (pending.pages if pending else [])]
+    pending = await _pending_pages(str(tenant.id), ctx.user_id)
+    pending_pages = pending.pages if pending else []
+    page_ids = [p["id"] for p in pending_pages]
+    owners = await Tenant.get_motor_collection().find(
+        {"integrations.facebook.account_id": {"$in": page_ids},
+         "integrations.facebook.connected_via": {"$in": ["oauth", "manual"]}},
+        {"integrations.facebook.account_id": 1},
+    ).to_list(length=None) if page_ids else []
+    ownership = {}
+    for owner in owners:
+        pid = owner["integrations"]["facebook"]["account_id"]
+        ownership.setdefault(pid, set()).add(str(owner["_id"]))
+    if page_ids:
+        async for row in meta_page_registry.pages().find({"_id": {"$in": page_ids}}, {"tenant_id": 1, "state": 1}):
+            ownership.setdefault(row["_id"], set()).add(row["tenant_id"])
+    view = await _connection_view(tenant)
+    connected_ids = {p["page_id"] for p in view["connected_pages"]}
+    pages = [{"id": p["id"], "name": p["name"],
+              "availability": ("unavailable" if ownership.get(p["id"], set()) - {str(tenant.id)}
+                               else "connected" if p["id"] in connected_ids else "available")}
+             for p in pending_pages]
     return {"status": "success", "platform_ready": meta_service.is_ready(cfg),
-            "permissions": meta_service.SCOPES, **_connection_view(tenant), "pending_pages": pages}
-
+            "permissions": meta_service.SCOPES, **view, "pending_pages": pages}
 
 @router.post("/connect/start")
 async def connect_start(request: Request, response: Response, ctx: AuthContext = Depends(company_settings)):
@@ -260,98 +285,125 @@ async def connect_callback(request: Request, code: Optional[str] = None, state: 
     try:
         user_token = await meta_service.extend_user_token(cfg, await meta_service.exchange_code(cfg, code))
         pages = await meta_service.list_pages(user_token)
+        identity = await meta_service.login_identity(user_token)
     except MetaError as exc:
         logger.warning("Meta sign-in could not be completed: %s", exc)
         return back("error", "meta")
     if not pages:
         return back("error", "nopages")
 
-    await MetaPendingConnection.find({"tenant_id": tenant_id}).delete()
-    await MetaPendingConnection(
-        tenant_id=tenant_id, user_id=user_id,
-        pages=[{"id": p["id"], "name": p["name"], "token": encrypt_str(p["token"])} for p in pages],
-        expires_at=datetime.utcnow() + timedelta(minutes=meta_service.PENDING_TTL_MINUTES),
-    ).insert()
+    now = datetime.utcnow()
+    try:
+        await MetaPendingConnection.get_motor_collection().update_one(
+            {"tenant_id": tenant_id, "user_id": user_id},
+            {"$set": {"session_id": uuid4().hex,
+                      "pages": [{"id": p["id"], "name": p["name"], "token": encrypt_str(p["token"]), **identity} for p in pages],
+                      "created_at": now,
+                      "expires_at": now + timedelta(minutes=meta_service.PENDING_TTL_MINUTES)}},
+            upsert=True,
+        )
+    except DuplicateKeyError:
+        return back("error", "state")
     await audit("meta.pages_loaded", request=request, tenant_id=tenant_id, actor_id=user_id,
                 actor_email=str(user.email), actor_role=user.role, entity_type="tenant", entity_id=tenant_id,
                 details={"pages": len(pages)})
     return back("connected")
 
 
+async def _connect_pages(ids, ctx, *, single=False):
+    tenant = await _company_tenant(ctx)
+    tid = str(tenant.id)
+    ids = list(dict.fromkeys(ids))
+    if not ids or any(not pid.isascii() or not pid.isdigit() or len(pid) > 40 for pid in ids):
+        raise HTTPException(status_code=400, detail="Invalid Facebook Page selection.")
+    async with meta_page_registry.tenant_operation(tid):
+        tenant = await _company_tenant(ctx)
+        pending = await _pending_pages(tid, ctx.user_id)
+        if not pending:
+            raise HTTPException(status_code=400, detail="The Facebook sign-in has expired. Click Connect with Facebook again.")
+        allowed = {p["id"]: p for p in pending.pages}
+        if any(pid not in allowed for pid in ids):
+            raise HTTPException(status_code=404, detail="A selected Page is not in your authorized list. Sign in again.")
+        results = []
+        for pid in ids:
+            page = allowed[pid]
+            try:
+                await meta_page_registry.connect(tenant, page, ctx.user_id)
+                results.append({"page_id": pid, "page_name": page["name"], "status": "connected"})
+                await audit("meta.page_connected", ctx=ctx, entity_type="tenant", entity_id=tid,
+                            details={"page_id": pid, "page_name": page["name"]})
+            except (MetaError, HTTPException) as exc:
+                await audit("meta.page_connect_failed", ctx=ctx, entity_type="tenant", entity_id=tid,
+                            status="failure", details={"page_id": pid})
+                if single:
+                    if isinstance(exc, HTTPException):
+                        raise
+                    raise HTTPException(status_code=400, detail=str(exc))
+                detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+                message = detail.get("message", "Page connection failed.") if isinstance(detail, dict) else str(detail)
+                results.append({"page_id": pid, "page_name": page["name"], "status": "failed", "message": message,
+                                "code": detail.get("code") if isinstance(detail, dict) else "META_CONNECT_FAILED"})
+        succeeded = {row["page_id"] for row in results if row["status"] == "connected"}
+        session_query = {"_id": pending.id, "session_id": pending.session_id}
+        if len(succeeded) == len(ids):
+            await MetaPendingConnection.get_motor_collection().delete_one(session_query)
+        elif succeeded:
+            await MetaPendingConnection.get_motor_collection().update_one(session_query,
+                {"$pull": {"pages": {"id": {"$in": list(succeeded)}}}})
+        tenant = await _company_tenant(ctx)
+        message = (f"{len(succeeded)} Facebook Page(s) connected." if len(succeeded) == len(ids)
+                   else f"{len(succeeded)} of {len(ids)} Pages connected. Review the remaining results.")
+        return {"status": "success" if len(succeeded) == len(ids) else "partial",
+                "message": message, "results": results, **await _connection_view(tenant)}
+
+
 @router.post("/connect/select")
 async def connect_select(payload: SelectPageRequest, ctx: AuthContext = Depends(company_settings)):
-    tenant = await _company_tenant(ctx)
-    tenant_id = str(tenant.id)
-    pending = await _pending_pages(tenant_id)
-    if not pending or pending.user_id != ctx.user_id:
-        raise HTTPException(status_code=400, detail="The Facebook sign-in has expired. Click \"Connect with Facebook\" again.")
-    page = next((p for p in pending.pages if p.get("id") == payload.page_id), None)
-    if not page:
-        raise HTTPException(status_code=404, detail="That Page is not in your list. Click \"Connect with Facebook\" again.")
+    return await _connect_pages([payload.page_id], ctx, single=True)
 
-    # one Facebook Page can feed only one company
-    for other in await Tenant.find({"integrations.facebook.account_id": page["id"],
-                                    "integrations.facebook.connected_via": "oauth"}).to_list():
-        if str(other.id) != tenant_id:
-            raise HTTPException(status_code=409, detail="This Facebook Page is already connected to another company.")
 
-    fb = tenant.integrations.facebook
-    page_token = decrypt_str(page["token"])
-    try:
-        await meta_service.subscribe_page(page["id"], page_token or "")
-    except MetaError as exc:
-        await audit("meta.page_connect_failed", ctx=ctx, entity_type="tenant", entity_id=tenant_id, status="failure",
-                    details={"page_id": page["id"]})
-        raise HTTPException(status_code=400, detail=str(exc))
-
-    if fb.connected_via == "oauth" and fb.account_id and fb.account_id != page["id"]:
-        try:  # leaving the previous Page: stop its notifications
-            await meta_service.unsubscribe_page(fb.account_id, decrypt_str(fb.api_key) or "")
-        except MetaError:
-            pass
-
-    fb.is_enabled = True
-    fb.api_key = page["token"]  # already encrypted
-    fb.account_id = page["id"]
-    fb.page_name = page["name"]
-    fb.connected_via = "oauth"
-    fb.connection_id = uuid4().hex
-    fb.status = "Connected"
-    fb.last_sync_at = datetime.utcnow()
-    fb.last_sync_status = "Page connected"
-    tenant.updated_at = datetime.utcnow()
-    try:
-        await tenant.save()
-    except DuplicateKeyError:
-        # Do not unsubscribe: a concurrent winning connection owns the subscription.
-        raise HTTPException(status_code=409, detail="This Facebook Page is already connected to another company.")
-    await pending.delete()
-    await audit("meta.page_connected", ctx=ctx, entity_type="tenant", entity_id=tenant_id,
-                details={"page_id": page["id"], "page_name": page["name"]})
-    return {"status": "success", "message": f"Facebook Page \"{page['name']}\" is connected. New leads will arrive automatically.",
-            **_connection_view(tenant)}
+@router.post("/connect/select-many")
+async def connect_many(payload: SelectPagesRequest, ctx: AuthContext = Depends(company_settings)):
+    return await _connect_pages(payload.page_ids, ctx)
 
 
 @router.post("/disconnect")
-async def disconnect(ctx: AuthContext = Depends(company_settings)):
+async def disconnect(page_id: Optional[str] = None, ctx: AuthContext = Depends(company_settings)):
     tenant = await _company_tenant(ctx)
-    fb = tenant.integrations.facebook
-    if fb.connected_via != "oauth" or not fb.account_id:
-        raise HTTPException(status_code=400, detail="No Facebook Page is connected through Facebook sign-in.")
-    page_id = fb.account_id
-    try:
-        await meta_service.unsubscribe_page(page_id, decrypt_str(fb.api_key) or "")
-    except MetaError as exc:  # e.g. the token was already revoked: the local connection is removed anyway
-        logger.info("Page %s could not be unsubscribed at Meta: %s", page_id, exc)
-    fb.api_key = None
-    fb.account_id = None
-    fb.page_name = None
-    fb.connected_via = None
-    fb.connection_id = None
-    fb.is_enabled = False
-    fb.status = "Not Configured"
-    fb.last_sync_status = "Page disconnected"
-    tenant.updated_at = datetime.utcnow()
-    await tenant.save()
-    await audit("meta.page_disconnected", ctx=ctx, entity_type="tenant", entity_id=str(tenant.id), details={"page_id": page_id})
-    return {"status": "success", "message": "Facebook Page disconnected.", **_connection_view(tenant)}
+    tid = str(tenant.id)
+    async with meta_page_registry.tenant_operation(tid):
+        tenant = await _company_tenant(ctx)
+        rows = await meta_page_registry.connected_pages(tid)
+        if not page_id:
+            if len(rows) != 1:
+                raise HTTPException(status_code=400, detail="Select a connected Facebook Page to disconnect.")
+            page_id = rows[0]["_id"]
+        if not page_id.isascii() or not page_id.isdigit() or len(page_id) > 40:
+            raise HTTPException(status_code=400, detail="Invalid Facebook Page ID.")
+        warning = await meta_page_registry.disconnect(tenant, page_id)
+        await audit("meta.page_disconnected", ctx=ctx, entity_type="tenant", entity_id=tid,
+                    details={"page_id": page_id})
+        tenant = await _company_tenant(ctx)
+        return {"status": "success", "message": warning or "Facebook Page disconnected.",
+                "warning": warning, **await _connection_view(tenant)}
+
+
+@router.post("/pages/{page_id}/check")
+async def check_page_connection(page_id: str, ctx: AuthContext = Depends(company_settings)):
+    from app.services import meta_authorization
+    from app.core.crypto import decrypt_str
+
+    tenant = await _company_tenant(ctx)
+    tid = str(tenant.id)
+    if not page_id.isascii() or not page_id.isdigit() or len(page_id) > 40:
+        raise HTTPException(status_code=400, detail="Invalid Facebook Page ID.")
+    row = await meta_page_registry.pages().find_one({"_id": page_id, "tenant_id": tid, "state": "connected"})
+    if not row:
+        raise HTTPException(status_code=404, detail="Facebook Page not found in this workspace.")
+    await rate_limiter.enforce(f"metahealth:{tid}:{page_id}", 2, 60, "Please wait before checking this Page again.")
+    owner = await meta_authorization.authorized_page(page_id)
+    if not owner or str(owner.id) != tid:
+        raise HTTPException(status_code=409, detail="Enable the integration or reconnect this Page before checking it.")
+    result = await meta_service.check_page_health(page_id, decrypt_str(owner.encrypted_token) or "")
+    await meta_page_registry.record_health(owner, result)
+    return {"status": "success", "health": result, **await _connection_view(await _company_tenant(ctx))}

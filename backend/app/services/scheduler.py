@@ -49,15 +49,24 @@ async def run_indiamart_sync() -> None:
     from app.models.tenant import Tenant
     from app.services.integration_service import sync_indiamart_for_tenant
 
-    tenants = await Tenant.find({"integrations.indiamart.is_enabled": True,
-                                 "integrations.indiamart.auto_sync": True,
-                                 "status": {"$in": ["ACTIVE", "TRIAL"]}}).to_list()
-    for tenant in tenants:
+    async def sync_one(tenant):
         try:
             created, dups, message = await sync_indiamart_for_tenant(tenant)
             logger.info("IndiaMART sync tenant=%s %s", tenant.id, message)
         except Exception:
             logger.exception("IndiaMART sync failed for tenant=%s", tenant.id)
+
+    # Stream eligible workspaces and keep at most eight provider pulls in flight.
+    batch = []
+    async for tenant in Tenant.find({"integrations.indiamart.is_enabled": True,
+                                      "integrations.indiamart.auto_sync": True,
+                                      "status": {"$in": ["ACTIVE", "TRIAL"]}}):
+        batch.append(tenant)
+        if len(batch) == 8:
+            await asyncio.gather(*(sync_one(item) for item in batch))
+            batch.clear()
+    if batch:
+        await asyncio.gather(*(sync_one(item) for item in batch))
 
 
 async def scheduler_loop(stop: asyncio.Event) -> None:

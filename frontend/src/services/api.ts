@@ -755,7 +755,8 @@ export const api = {
   getMetaStatus: () => request('/meta/status'),
   startMetaConnect: () => request('/meta/connect/start', { method: 'POST' }),
   selectMetaPage: (pageId: string) => request('/meta/connect/select', { method: 'POST', body: { page_id: pageId } }),
-  disconnectMeta: () => request('/meta/disconnect', { method: 'POST' }),
+  selectMetaPages: (pageIds: string[]) => request('/meta/connect/select-many', { method: 'POST', body: { page_ids: pageIds } }),
+  disconnectMeta: (pageId?: string) => request(`/meta/disconnect${pageId ? `?page_id=${encodeURIComponent(pageId)}` : ''}`, { method: 'POST' }),
 
   updateTenantProfile: (_tenantId: string | undefined, payload: any) =>
     request(`/tenants/${tenantId()}/profile`, { method: 'PUT', body: payload }),

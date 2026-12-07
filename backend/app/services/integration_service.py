@@ -1,5 +1,7 @@
 """Outbound integrations: Meta Graph API lead retrieval and IndiaMART Pull API sync."""
 from contextvars import ContextVar
+from uuid import uuid4
+from pymongo.errors import DuplicateKeyError
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
@@ -149,6 +151,33 @@ def _indiamart_time(dt: datetime) -> str:
 
 
 async def sync_indiamart_for_tenant(tenant: Tenant) -> Tuple[int, int, str]:
+    """A shared claim prevents scheduled and manually triggered pulls from overlapping."""
+    from app.core.database import get_db, get_document_by_id
+    from app.core.deps import INACTIVE_TENANT_STATUSES
+    tid = str(tenant.id)
+    current = await get_document_by_id(Tenant, tid)
+    if not current or (current.status or "ACTIVE").upper() in INACTIVE_TENANT_STATUSES:
+        return 0, 0, "Company is inactive."
+    cfg = current.integrations.indiamart
+    if not cfg.is_enabled or not (decrypt_str(cfg.crm_key) or decrypt_str(cfg.api_key)):
+        return 0, 0, "IndiaMART integration is disabled or the CRM key is missing."
+    claims = get_db()["indiamart_sync_claims"]
+    now = datetime.utcnow()
+    owner = uuid4().hex
+    try:
+        await claims.update_one({"_id": tid, "next_allowed_at": {"$lte": now}, "lease_until": {"$lte": now}},
+            {"$set": {"owner": owner, "next_allowed_at": now + timedelta(minutes=5),
+                      "lease_until": now + timedelta(minutes=15), "expires_at": now + timedelta(days=1)}},
+            upsert=True)
+    except DuplicateKeyError:
+        return 0, 0, "IndiaMART sync is already running or was attempted within the last 5 minutes."
+    try:
+        return await _sync_indiamart_for_tenant(current)
+    finally:
+        await claims.update_one({"_id": tid, "owner": owner}, {"$set": {"lease_until": datetime.utcnow()}})
+
+
+async def _sync_indiamart_for_tenant(tenant: Tenant) -> Tuple[int, int, str]:
     """
     Pulls leads since the last successful sync (max 7-day window allowed by IndiaMART).
     Returns (created, duplicates, status_message).
@@ -186,6 +215,13 @@ async def sync_indiamart_for_tenant(tenant: Tenant) -> Tuple[int, int, str]:
         await _save_sync_state(tenant, None, message)
         return 0, 0, message
 
+    from app.core.database import get_document_by_id
+    from app.core.deps import INACTIVE_TENANT_STATUSES
+    current = await get_document_by_id(Tenant, str(tenant.id))
+    if (not current or (current.status or "ACTIVE").upper() in INACTIVE_TENANT_STATUSES
+            or not current.integrations.indiamart.is_enabled
+            or (decrypt_str(current.integrations.indiamart.crm_key) or decrypt_str(current.integrations.indiamart.api_key)) != crm_key):
+        return 0, 0, "IndiaMART configuration changed during sync. No fetched leads were imported."
     adapter = IndiaMARTAdapter()
     records = [r for r in extract_indiamart_records(data) if r.get("UNIQUE_QUERY_ID")]
     bulk = len(records) > 5

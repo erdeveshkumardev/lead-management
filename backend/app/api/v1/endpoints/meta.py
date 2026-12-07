@@ -182,10 +182,10 @@ def _connection_view(tenant: Tenant) -> Dict[str, Any]:
     }
 
 
-async def _pending_pages(tenant_id: str):
-    pending = await MetaPendingConnection.find_one({"tenant_id": tenant_id})
+async def _pending_pages(tenant_id: str, user_id: str):
+    pending = await MetaPendingConnection.find_one({"tenant_id": tenant_id, "user_id": user_id})
     if pending and pending.expires_at <= datetime.utcnow():
-        await pending.delete()
+        await MetaPendingConnection.get_motor_collection().delete_one({"_id": pending.id, "session_id": pending.session_id})
         return None
     return pending
 
@@ -194,8 +194,23 @@ async def _pending_pages(tenant_id: str):
 async def meta_status(ctx: AuthContext = Depends(company_settings)):
     tenant = await _company_tenant(ctx)
     cfg = await meta_service.get_platform_config()
-    pending = await _pending_pages(str(tenant.id))
-    pages = [{"id": p["id"], "name": p["name"]} for p in (pending.pages if pending else [])]
+    pending = await _pending_pages(str(tenant.id), ctx.user_id)
+    pending_pages = pending.pages if pending else []
+    page_ids = [p["id"] for p in pending_pages]
+    owners = await Tenant.get_motor_collection().find(
+        {"integrations.facebook.account_id": {"$in": page_ids},
+         "integrations.facebook.connected_via": {"$in": ["oauth", "manual"]}},
+        {"integrations.facebook.account_id": 1},
+    ).to_list(length=None) if page_ids else []
+    ownership = {}
+    for owner in owners:
+        pid = owner["integrations"]["facebook"]["account_id"]
+        ownership.setdefault(pid, set()).add(str(owner["_id"]))
+    pages = [{"id": p["id"], "name": p["name"],
+              "availability": ("unavailable" if ownership.get(p["id"], set()) - {str(tenant.id)}
+                               else "connected" if tenant.integrations.facebook.connected_via == "oauth"
+                               and tenant.integrations.facebook.account_id == p["id"] else "available")}
+             for p in pending_pages]
     return {"status": "success", "platform_ready": meta_service.is_ready(cfg),
             "permissions": meta_service.SCOPES, **_connection_view(tenant), "pending_pages": pages}
 
@@ -266,12 +281,18 @@ async def connect_callback(request: Request, code: Optional[str] = None, state: 
     if not pages:
         return back("error", "nopages")
 
-    await MetaPendingConnection.find({"tenant_id": tenant_id}).delete()
-    await MetaPendingConnection(
-        tenant_id=tenant_id, user_id=user_id,
-        pages=[{"id": p["id"], "name": p["name"], "token": encrypt_str(p["token"])} for p in pages],
-        expires_at=datetime.utcnow() + timedelta(minutes=meta_service.PENDING_TTL_MINUTES),
-    ).insert()
+    now = datetime.utcnow()
+    try:
+        await MetaPendingConnection.get_motor_collection().update_one(
+            {"tenant_id": tenant_id, "user_id": user_id},
+            {"$set": {"session_id": uuid4().hex,
+                      "pages": [{"id": p["id"], "name": p["name"], "token": encrypt_str(p["token"])} for p in pages],
+                      "created_at": now,
+                      "expires_at": now + timedelta(minutes=meta_service.PENDING_TTL_MINUTES)}},
+            upsert=True,
+        )
+    except DuplicateKeyError:
+        return back("error", "state")
     await audit("meta.pages_loaded", request=request, tenant_id=tenant_id, actor_id=user_id,
                 actor_email=str(user.email), actor_role=user.role, entity_type="tenant", entity_id=tenant_id,
                 details={"pages": len(pages)})
@@ -282,7 +303,7 @@ async def connect_callback(request: Request, code: Optional[str] = None, state: 
 async def connect_select(payload: SelectPageRequest, ctx: AuthContext = Depends(company_settings)):
     tenant = await _company_tenant(ctx)
     tenant_id = str(tenant.id)
-    pending = await _pending_pages(tenant_id)
+    pending = await _pending_pages(tenant_id, ctx.user_id)
     if not pending or pending.user_id != ctx.user_id:
         raise HTTPException(status_code=400, detail="The Facebook sign-in has expired. Click \"Connect with Facebook\" again.")
     page = next((p for p in pending.pages if p.get("id") == payload.page_id), None)
@@ -290,10 +311,14 @@ async def connect_select(payload: SelectPageRequest, ctx: AuthContext = Depends(
         raise HTTPException(status_code=404, detail="That Page is not in your list. Click \"Connect with Facebook\" again.")
 
     # one Facebook Page can feed only one company
-    for other in await Tenant.find({"integrations.facebook.account_id": page["id"],
-                                    "integrations.facebook.connected_via": "oauth"}).to_list():
-        if str(other.id) != tenant_id:
-            raise HTTPException(status_code=409, detail="This Facebook Page is already connected to another company.")
+    other = await Tenant.find_one({"integrations.facebook.account_id": page["id"],
+                                   "integrations.facebook.connected_via": {"$in": ["oauth", "manual"]},
+                                   "_id": {"$ne": tenant.id}})
+    if other:
+        raise HTTPException(status_code=409, detail={
+            "code": "META_PAGE_ALREADY_CONNECTED",
+            "message": "This Facebook Page is already connected to another workspace. Disconnect it there before connecting it here.",
+        })
 
     fb = tenant.integrations.facebook
     page_token = decrypt_str(page["token"])
@@ -324,8 +349,8 @@ async def connect_select(payload: SelectPageRequest, ctx: AuthContext = Depends(
         await tenant.save()
     except DuplicateKeyError:
         # Do not unsubscribe: a concurrent winning connection owns the subscription.
-        raise HTTPException(status_code=409, detail="This Facebook Page is already connected to another company.")
-    await pending.delete()
+        raise HTTPException(status_code=409, detail={"code": "META_PAGE_ALREADY_CONNECTED", "message": "This Facebook Page is already connected to another workspace. Disconnect it there before connecting it here."})
+    await MetaPendingConnection.get_motor_collection().delete_one({"_id": pending.id, "session_id": pending.session_id})
     await audit("meta.page_connected", ctx=ctx, entity_type="tenant", entity_id=tenant_id,
                 details={"page_id": page["id"], "page_name": page["name"]})
     return {"status": "success", "message": f"Facebook Page \"{page['name']}\" is connected. New leads will arrive automatically.",

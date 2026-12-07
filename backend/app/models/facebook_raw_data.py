@@ -67,6 +67,10 @@ class FacebookRawData(Document):
     distributed_by: Optional[str] = None
     distribution_note: Optional[str] = None
 
+    attempt_count: int = 0
+    retryable: bool = False
+    next_attempt_at: Optional[datetime] = None
+
     received_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
@@ -78,5 +82,7 @@ class FacebookRawData(Document):
             [("page_id", 1), ("received_at", -1)],
             [("leadgen_id", 1), ("received_at", -1)],
             [("distribution_status", 1), ("received_at", -1)],
+            [("distribution_status", 1), ("retryable", 1), ("next_attempt_at", 1)],
+            [("authorized_tenant_id", 1), ("page_id", 1), ("leadgen_id", 1), ("connection_version", 1)],
             [("distributed_tenant_id", 1), ("received_at", -1)],
         ]

@@ -54,25 +54,44 @@ async def initialize(db):
     col = db[COLLECTION]
     await col.create_index([("tenant_id", 1), ("state", 1)], name="meta_tenant_state")
     await db["meta_tenant_operations"].create_index("expires_at", expireAfterSeconds=0)
-    async for tenant in Tenant.find({"integrations.facebook.connected_via": "oauth"}):
-        fb = tenant.integrations.facebook
-        if not fb.account_id or not fb.account_id.isdigit() or not fb.api_key:
-            continue
-        old = await col.find_one({"_id": fb.account_id})
-        if old:
-            if old["tenant_id"] != str(tenant.id):
-                raise RuntimeError("Conflicting Meta Page ownership during migration; repair before startup.")
-            continue
-        try:
-            await col.insert_one({"_id": fb.account_id, "tenant_id": str(tenant.id),
-                                  "name": fb.page_name or fb.account_id,
-                                  "token": fb.api_key, "generation": connection_version(tenant),
-                                  "connected_at": fb.last_sync_at, "state": "connected",
-                                  "connected_by": None, "legacy_migrated": True})
-        except DuplicateKeyError:
-            winner = await col.find_one({"_id": fb.account_id})
-            if not winner or winner["tenant_id"] != str(tenant.id):
-                raise RuntimeError("Conflicting Meta Page ownership during migration.")
+    migrations = db["schema_migrations"]
+    migration_id = "meta_page_registry_v1"
+    marker = await migrations.find_one({"_id": migration_id})
+    if marker and marker.get("complete"):
+        return
+    owner = uuid4().hex
+    try:
+        await migrations.insert_one({"_id": migration_id, "owner": owner, "started_at": datetime.utcnow()})
+    except DuplicateKeyError:
+        marker = await migrations.find_one({"_id": migration_id})
+        if marker and marker.get("complete"):
+            return
+        raise RuntimeError("Meta Page registry migration is already running; retry startup after it finishes.")
+    try:
+        async for tenant in Tenant.find({"integrations.facebook.connected_via": "oauth"}):
+            fb = tenant.integrations.facebook
+            if not fb.account_id or not fb.account_id.isdigit() or not fb.api_key:
+                continue
+            old = await col.find_one({"_id": fb.account_id})
+            if old:
+                if old["tenant_id"] != str(tenant.id):
+                    raise RuntimeError("Conflicting Meta Page ownership during migration; repair before startup.")
+                continue
+            try:
+                await col.insert_one({"_id": fb.account_id, "tenant_id": str(tenant.id),
+                                      "name": fb.page_name or fb.account_id,
+                                      "token": fb.api_key, "generation": connection_version(tenant),
+                                      "connected_at": fb.last_sync_at, "state": "connected",
+                                      "connected_by": None, "legacy_migrated": True})
+            except DuplicateKeyError:
+                winner = await col.find_one({"_id": fb.account_id})
+                if not winner or winner["tenant_id"] != str(tenant.id):
+                    raise RuntimeError("Conflicting Meta Page ownership during migration.")
+
+        await migrations.update_one({"_id": migration_id, "owner": owner}, {"$set": {"complete": True}})
+    except Exception:
+        await migrations.delete_one({"_id": migration_id, "owner": owner, "complete": {"$ne": True}})
+        raise
 
 
 async def connected_pages(tenant_id):

@@ -9,7 +9,7 @@ interface MetaConnectPanelProps {
 type PendingPage = { id: string; name: string; availability?: 'available' | 'connected' | 'unavailable' };
 type ConnectedPage = { page_id: string; page_name: string; account_id?: string; account_name?: string; connected_at?: string; status: string; health?: string; health_checked_at?: string };
 type Result = { page_id: string; page_name: string; status: string; message?: string };
-type MetaStatus = { platform_ready: boolean; connected_pages?: ConnectedPage[]; pending_pages?: PendingPage[]; is_enabled: boolean };
+type MetaStatus = { platform_ready: boolean; connected_pages?: ConnectedPage[]; unfinished_pages?: {page_id: string; page_name: string; state: string}[]; pending_pages?: PendingPage[]; is_enabled: boolean };
 const MAX_SELECTION = 10;
 
 const RETURN_REASONS: Record<string, string> = {
@@ -157,6 +157,7 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
 
   const pages = status?.pending_pages || [];
   const connected = status?.connected_pages || [];
+  const unfinished: {page_id: string; page_name: string; state: string}[] = status?.unfinished_pages || [];
   const groups = new Set(connected.map(page => page.account_id).filter(Boolean));
   const query = search.trim().toLowerCase();
   const visible = pages.filter(page => (page.name + ' ' + page.id).toLowerCase().includes(query));
@@ -210,7 +211,8 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
             {!visibleConnected.length && <p className="py-4 text-center text-xs text-slate-500">No matching connected Pages.</p>}
           </div>
         </>}
-        {status && !connected.length && !pages.length && <div className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-xs text-slate-500">No Facebook Pages connected. Connect an account to get started.</div>}
+        {unfinished.length > 0 && <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-bold text-amber-900">Interrupted connection operations</p><p className="text-xs text-amber-800">After a temporary interruption, sign in again and select the same Page to recover access. The Page stays reserved to your workspace.</p>{unfinished.map(page => <div key={page.page_id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white p-2"><span className="text-xs font-semibold text-slate-700">{page.page_name}</span><div className="flex gap-2"><button type="button" disabled={disabled || !status?.platform_ready} onClick={start} className="rounded-lg border px-2 py-1 text-xs font-semibold">Recover access</button>{page.state === 'disconnecting' && <button type="button" disabled={disabled} onClick={() => void disconnect(page.page_id)} className="rounded-lg border px-2 py-1 text-xs font-semibold text-rose-700">Retry disconnect</button>}</div></div>)}</div>}
+        {status && !connected.length && !pages.length && !unfinished.length && <div className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-xs text-slate-500">No Facebook Pages connected. Connect an account to get started.</div>}
 
         {pages.length > 0 && !hidePicker && <div className="space-y-3 rounded-2xl border border-blue-200 bg-blue-50/40 p-3 sm:p-4">
           <div className="flex items-start justify-between gap-2"><div><h4 className="font-bold text-slate-900">Choose authorized Pages</h4><p className="mt-1 text-xs text-slate-600">Select up to {MAX_SELECTION} Pages per connection request. Existing connected Pages can be selected to refresh access.</p></div><button type="button" disabled={disabled} onClick={() => { setHidePicker(true); setChosen([]); }} className="text-xs font-semibold text-slate-600">Close</button></div>

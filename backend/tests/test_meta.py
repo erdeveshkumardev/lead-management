@@ -164,6 +164,12 @@ async def test_connect_with_facebook_end_to_end(world, monkeypatch):
     # a Page feeds one company only
     taken = await connect_page(world.admin_b, "1001")
     assert taken.status_code == 409
+    assert taken.json()["detail"]["code"] == "META_PAGE_ALREADY_CONNECTED"
+    unavailable = (await world.admin_b.get("/api/v1/meta/status")).json()["pending_pages"]
+    assert next(p for p in unavailable if p["id"] == "1001")["availability"] == "unavailable"
+    assert next(p for p in unavailable if p["id"] == "1002")["availability"] == "available"
+    assert "PAGE-TOKEN" not in json.dumps(unavailable)
+
 
 
 async def test_choosing_a_page_needs_a_fresh_login_and_a_listed_page(world, monkeypatch):

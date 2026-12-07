@@ -283,6 +283,7 @@ async def connect_callback(request: Request, code: Optional[str] = None, state: 
     try:
         user_token = await meta_service.extend_user_token(cfg, await meta_service.exchange_code(cfg, code))
         pages = await meta_service.list_pages(user_token)
+        identity = await meta_service.login_identity(user_token)
     except MetaError as exc:
         logger.warning("Meta sign-in could not be completed: %s", exc)
         return back("error", "meta")
@@ -294,7 +295,7 @@ async def connect_callback(request: Request, code: Optional[str] = None, state: 
         await MetaPendingConnection.get_motor_collection().update_one(
             {"tenant_id": tenant_id, "user_id": user_id},
             {"$set": {"session_id": uuid4().hex,
-                      "pages": [{"id": p["id"], "name": p["name"], "token": encrypt_str(p["token"])} for p in pages],
+                      "pages": [{"id": p["id"], "name": p["name"], "token": encrypt_str(p["token"]), **identity} for p in pages],
                       "created_at": now,
                       "expires_at": now + timedelta(minutes=meta_service.PENDING_TTL_MINUTES)}},
             upsert=True,

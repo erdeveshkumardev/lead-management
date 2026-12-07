@@ -185,6 +185,8 @@ async def _connection_view(tenant: Tenant) -> Dict[str, Any]:
         "connected_via": "oauth" if rows else fb.connected_via,
         "is_enabled": fb.is_enabled,
         "connected_pages": [meta_page_registry.public_page(row, fb.is_enabled) for row in rows],
+        "unfinished_pages": [{"page_id": row["_id"], "page_name": row["name"], "state": row["state"]}
+                             for row in await meta_page_registry.unfinished_pages(str(tenant.id))],
     }
 
 async def _pending_pages(tenant_id: str, user_id: str):

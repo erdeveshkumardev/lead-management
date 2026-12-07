@@ -113,9 +113,19 @@ async def connected_pages(tenant_id):
     return await pages().find({"tenant_id": tenant_id, "state": "connected"}).sort("_id", 1).to_list(length=None)
 
 
+async def record_health(owner, health):
+    """Ignore stale checks from a previous authorization generation."""
+    await pages().update_one({"_id": owner.page_id, "tenant_id": str(owner.id),
+                              "generation": owner.generation, "state": "connected"},
+                             {"$set": {"health": health, "health_checked_at": datetime.utcnow()}})
+
+
 def public_page(row, enabled=True):
+    health = row.get("health", "unknown")
+    status = "paused" if not enabled else ("reconnect_required" if health == "reconnect_required" else "connected")
     return {"page_id": row["_id"], "page_name": row["name"], "connected_at": row.get("connected_at"),
-            "account_id": row.get("account_id"), "account_name": row.get("account_name"), "status": "connected" if enabled else "paused"}
+            "account_id": row.get("account_id"), "account_name": row.get("account_name"), "status": status,
+            "health": health, "health_checked_at": row.get("health_checked_at")}
 
 
 async def sync_projection(tenant):
@@ -181,6 +191,7 @@ async def _connect(tenant, page, actor_id):
     result = await pages().update_one({"_id": pid, "tenant_id": tid, "operation": operation},
         {"$set": {"name": page["name"], "token": page["token"], "generation": uuid4().hex,
                   "connected_at": datetime.utcnow(), "state": "connected", "connected_by": actor_id,
+                  "health": "unknown", "health_checked_at": None,
                   "account_id": page.get("account_id"), "account_name": page.get("account_name")},
          "$unset": {"operation": ""}})
     if not result.modified_count:

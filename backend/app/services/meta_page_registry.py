@@ -68,6 +68,7 @@ async def initialize(db):
     await col.create_index([("tenant_id", 1), ("state", 1)], name="meta_tenant_state")
     await db["meta_tenant_operations"].create_index("expires_at", expireAfterSeconds=0)
     await db["meta_page_operations"].create_index("expires_at", expireAfterSeconds=0)
+    await db["meta_pending_connections"].create_index("expires_at", expireAfterSeconds=0, name="legacy_pending_expiry")
     migrations = db["schema_migrations"]
     migration_id = "meta_page_registry_v1"
     marker = await migrations.find_one({"_id": migration_id})

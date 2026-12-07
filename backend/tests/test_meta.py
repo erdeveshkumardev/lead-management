@@ -467,3 +467,43 @@ async def test_page_registry_migrates_existing_generation(db):
     owner = await authorized_page("80001")
     assert owner and connection_version(owner) == "existing-generation"
     assert decrypt_str(owner.encrypted_token) == "legacy-token"
+
+
+async def test_durable_meta_worker_retries_transient_errors_and_deduplicates(world, client, monkeypatch):
+    import httpx
+    from datetime import timedelta
+    from app.services.meta_worker import run_meta_jobs_once
+    FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    assert (await connect_page(world.admin_a, "1001")).status_code == 200
+    calls = []
+
+    async def fetch(lead_id, token):
+        calls.append(lead_id)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("temporary provider error")
+        return {"id": lead_id, "field_data": [{"name": "full_name", "values": ["Queue Customer"]},
+                {"name": "email", "values": ["queue@example.com"]}]}
+
+    monkeypatch.setattr("app.services.integration_service.fetch_meta_lead", fetch)
+    payload = {"object": "page", "entry": [{"id": "1001", "time": int(datetime.now(timezone.utc).timestamp()),
+        "changes": [{"field": "leadgen", "value": {"leadgen_id": "99001", "page_id": "1001"}}]}]}
+    body = json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json", "X-Hub-Signature-256": "sha256=" + hmac.new(APP_SECRET.encode(), body, hashlib.sha256).hexdigest()}
+    assert (await client.post("/api/v1/webhooks/meta", content=body, headers=headers)).status_code == 200
+    assert calls == []
+    await run_meta_jobs_once()
+    raw = await FacebookRawData.find_one({"leadgen_id": "99001"})
+    assert raw.distribution_status == "failed" and raw.retryable and raw.attempt_count == 1
+    await run_meta_jobs_once()
+    assert calls == ["99001"]
+    raw.next_attempt_at = datetime.utcnow() - timedelta(seconds=1)
+    await raw.save()
+    await run_meta_jobs_once()
+    assert calls == ["99001", "99001"]
+    assert await Lead.find({"tenant_id": str(world.tenant_a.id)}).count() == 1
+    assert (await client.post("/api/v1/webhooks/meta", content=body, headers=headers)).status_code == 200
+    await run_meta_jobs_once()
+    assert calls == ["99001", "99001"], "successful duplicate delivery must not fetch the lead again"
+    assert await Lead.find({"tenant_id": str(world.tenant_a.id)}).count() == 1

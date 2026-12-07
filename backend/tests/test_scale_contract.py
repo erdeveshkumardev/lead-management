@@ -97,3 +97,75 @@ async def test_interrupted_page_is_recoverable_only_by_its_owner(world, monkeypa
     assert result.status_code == 200, result.text
     assert not await registry.find_one({"_id": "1001"})
     await root_client.aclose()
+
+
+async def test_real_mongo_routing_with_1000_tenants_and_5000_pages(db, monkeypatch):
+    """Synthetic provider traffic on an isolated real database, never live Meta."""
+    import asyncio
+    import os
+    from time import perf_counter
+    from datetime import datetime, timedelta
+    from bson import ObjectId
+    import pytest
+    from app.core.crypto import encrypt_str
+    from app.models.facebook_raw_data import FacebookRawData
+    from app.models.lead import Lead
+    from app.services.meta_page_registry import pages
+    from app.services.meta_worker import run_meta_jobs_once
+
+    if os.environ.get("TEST_REAL_MONGO") != "1":
+        pytest.skip("Real MongoDB scale scenario runs in its isolated CI job")
+    now = datetime.utcnow()
+    tenants = []
+    registry = []
+    events = []
+    expected = {}
+    for i in range(1000):
+        tid = ObjectId()
+        base = 100000 + i * 5
+        tenant = Tenant(id=tid, company_name=f"Load Workspace {i:04d}", slug=f"load-{i:04d}")
+        token = encrypt_str(f"synthetic-provider-{i}")
+        fb = tenant.integrations.facebook
+        fb.account_id = str(base)
+        fb.connected_via = "oauth"
+        fb.is_enabled = True
+        fb.api_key = token
+        fb.connection_id = f"generation-{base}"
+        fb.last_sync_at = now
+        tenants.append(tenant)
+        for offset in range(5):
+            pid = str(base + offset)
+            generation = f"generation-{pid}"
+            registry.append({"_id": pid, "tenant_id": str(tid), "name": f"Page {pid}",
+                             "token": token, "generation": generation, "connected_at": now,
+                             "state": "connected"})
+            if i % 50 == 0:
+                lead_id = str(900000 + base + offset)
+                expected[lead_id] = (str(tid), f"synthetic-provider-{i}")
+                events.append(FacebookRawData(page_id=pid, leadgen_id=lead_id,
+                    authorized_tenant_id=str(tid), connection_version=generation,
+                    event_time=int(now.timestamp()), expires_at=now + timedelta(days=1)))
+    await Tenant.insert_many(tenants)
+    await pages().insert_many(registry)
+    await FacebookRawData.insert_many(events)
+    assert await Tenant.count() == 1000
+    assert await pages().count_documents({}) == 5000
+
+    async def fetch(lead_id, token):
+        assert token == expected[lead_id][1]
+        await asyncio.sleep(0.005)  # synthetic provider latency, no external traffic
+        return {"id": lead_id, "field_data": [
+            {"name": "full_name", "values": ["Synthetic Customer"]},
+            {"name": "email", "values": [lead_id + "@example.com"]}]}
+
+    monkeypatch.setattr("app.services.integration_service.fetch_meta_lead", fetch)
+    start = perf_counter()
+    for _ in range(10):
+        if not await run_meta_jobs_once(limit=20):
+            break
+    elapsed = perf_counter() - start
+    assert await Lead.count() == len(expected) == 100
+    async for lead in Lead.find({}):
+        assert lead.tenant_id == expected[lead.source_lead_id][0]
+    assert await FacebookRawData.find({"distribution_status": "auto_distributed"}).count() == 100
+    print(f"Synthetic scale: 1000 workspaces, 5000 Pages, 100 imports in {elapsed:.2f}s")

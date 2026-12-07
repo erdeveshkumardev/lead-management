@@ -57,7 +57,7 @@ async def _operation(collection, key):
     try:
         yield
     finally:
-        await locks.delete_one({"_id": tenant_id, "operation": operation})
+        await locks.delete_one({"_id": key, "operation": operation})
 
 
 async def initialize(db):

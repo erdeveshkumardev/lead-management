@@ -384,3 +384,24 @@ async def disconnect(page_id: Optional[str] = None, ctx: AuthContext = Depends(c
         tenant = await _company_tenant(ctx)
         return {"status": "success", "message": warning or "Facebook Page disconnected.",
                 "warning": warning, **await _connection_view(tenant)}
+
+
+@router.post("/pages/{page_id}/check")
+async def check_page_connection(page_id: str, ctx: AuthContext = Depends(company_settings)):
+    from app.services import meta_authorization
+    from app.core.crypto import decrypt_str
+
+    tenant = await _company_tenant(ctx)
+    tid = str(tenant.id)
+    if not page_id.isascii() or not page_id.isdigit() or len(page_id) > 40:
+        raise HTTPException(status_code=400, detail="Invalid Facebook Page ID.")
+    row = await meta_page_registry.pages().find_one({"_id": page_id, "tenant_id": tid, "state": "connected"})
+    if not row:
+        raise HTTPException(status_code=404, detail="Facebook Page not found in this workspace.")
+    await rate_limiter.enforce(f"metahealth:{tid}:{page_id}", 2, 60, "Please wait before checking this Page again.")
+    owner = await meta_authorization.authorized_page(page_id)
+    if not owner or str(owner.id) != tid:
+        raise HTTPException(status_code=409, detail="Enable the integration or reconnect this Page before checking it.")
+    result = await meta_service.check_page_health(page_id, decrypt_str(owner.encrypted_token) or "")
+    await meta_page_registry.record_health(owner, result)
+    return {"status": "success", "health": result, **await _connection_view(await _company_tenant(ctx))}

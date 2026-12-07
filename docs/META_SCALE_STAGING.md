@@ -6,7 +6,9 @@
 - The legacy primary Page fields remain a compatibility projection, not the shared-app routing source. Legacy manual integrations retain their separate signed-webhook path.
 - OAuth pending sessions are scoped to the workspace and administrator and expire automatically. Account identity is optional if Meta does not return it.
 - Signed shared-app events are persisted before acknowledgement. Workers use bounded batches, an exact-event claim, original connection generation checks and bounded transient retry.
-- IndiaMART pull processing is bounded and scheduled/manual pulls share a cooldown claim. Other provider webhook formats are unchanged.
+- IndiaMART pull processing is bounded and scheduled/manual pulls share a cooldown claim. Lead ingestion across marketplace sources uses tenant-scoped hashed contact/external-ID locks; concurrent contention can be retried. Other provider webhook formats are unchanged.
+- CSV export uses a single bounded MongoDB cursor (50,000 row limit), preserving the existing formula protection. WhatsApp follow-up notifications retain synchronous per-recipient results with bounded fan-out and a short per-recipient throttle.
+- Page access checks are on demand; Graph lead retrieval updates health when authorization is rejected. A Page access check is not a proof of all Lead Ads permissions.
 - Super Admin directory supports 25-row pages, server-side search and status filters. The old endpoint is retained for existing callers.
 
 ## Safe staging deployment
@@ -20,17 +22,17 @@
 
 ## Recovery
 - If a migration marker is incomplete after a crash, stop all writers and inspect ownership consistency before rerunning; never blindly delete a Page claim or expose token values.
-- If a Page operation remains in connecting/disconnecting, keep ownership reserved. A platform operator must verify the external subscription state and the tenant's authorization before resolving it. Never move a pending operation to another tenant.
+- If a Page operation remains in connecting/disconnecting, keep ownership reserved. After the previous operation lock expires, the original workspace can recover it with a fresh authorized Facebook login; an interrupted disconnect can be retried by the owner. Escalate ambiguous external subscription state to a platform operator. Never move a pending operation to another tenant.
 - Rollback is not a simple binary downgrade after multiple Pages have been connected: old code understands only one Page per workspace. Stop writers; preserve backups and all new leads; reconcile subscriptions and registry records before a coordinated rollback.
 
 ## Capacity validation
-The mock-database 1,000-company directory test is a functional contract, not a throughput benchmark. Run actual load tests against staging MongoDB (replica set for cross-replica realtime updates) with synthetic data, multiple API replicas and a stub provider. Separately test real Meta OAuth and Graph limits.
+The 1,000-company directory contract runs in the mock suite and in an isolated MongoDB CI service. The real MongoDB CI job also includes a synthetic 1,000-workspace / 5,000-Page / 100-import scenario, with stubbed provider traffic. These are functional scale checks, not a production throughput benchmark. Run actual load tests against staging MongoDB (replica set for cross-replica realtime updates) with synthetic data, multiple API replicas and a stub provider. Separately test real Meta OAuth and Graph limits.
 - Test 1,000 tenants and an illustrative 5,000 Pages, mixed lead/invoice/dashboard/search traffic, duplicate bursts and provider failures. Set arrival rates and service-level targets using the expected production workload.
 - Measure p95/p99 request and import latency, queue backlog age, retries, duplicate counts, MongoDB query plans and index use, CPU/memory, disk and connection pool pressure. Verify no cross-tenant imports or secret exposure.
 - Exercise process crash/restart and concurrent ownership claims on real MongoDB; mocked tests do not prove distributed correctness.
 
 ## Remaining platform-wide work
 - Full load/fault-injection test and real provider smoke tests are release gates.
-- Evaluate atomic contact-level deduplication for non-Meta simultaneous provider deliveries, high-volume report exports, notification fan-out, global dashboard aggregate cost and server-side pagination of remaining platform-wide selectors.
-- Token health monitoring and an operator reconciliation workflow need further verification; the current UI does not guarantee that a connected token is valid at all times.
+- The ingestion claim, CSV cursor streaming, bounded notification fan-out and Page access check changes are now present. Verify their behavior and resource use in staging; the health indicator is reactive/on-demand, not continuous verification of every permission.
+- Measure global dashboard aggregate cost and any remaining platform-wide selectors. Durable outbound notification delivery, automatic full token scans and unlimited-size exports are not part of this change.
 - No blanket rewrite of unrelated business features is included; preserve their contracts and make further changes from measured bottlenecks.

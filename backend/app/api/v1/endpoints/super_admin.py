@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
 
 from app.core.audit import audit
-from app.core.database import get_document_by_id
+from app.core.database import get_document_by_id, save_tenant_changes
 from app.core.deps import AuthContext, invalidate_tenant_cache, require_roles
 from app.core.gst import gstin_error, normalize_gstin, resolve_state_code, state_name, to_decimal
 from app.core.security import generate_temp_password, hash_password, password_policy_errors, temp_password_expiry
@@ -140,6 +140,15 @@ async def _load_company(tenant_id: str) -> Tenant:
     return tenant
 
 
+async def _update_company_safely(tenant_id, data):
+    async with meta_page_registry.tenant_operation(tenant_id):
+        tenant = await _load_company(tenant_id)
+        previous = tenant.model_dump()
+        await _apply_company_update(tenant, data)
+        await save_tenant_changes(tenant, previous)
+        return tenant
+
+
 async def _suspend_side_effects(tenant: Tenant) -> None:
     invalidate_tenant_cache(str(tenant.id))
     if tenant.status == "SUSPENDED":
@@ -255,8 +264,7 @@ async def create_company_with_admin(payload: CreateCompanyRequest, ctx: AuthCont
 async def edit_company_full(tenant_id: str, payload: UpdateCompanyRequest, ctx: AuthContext = Depends(superadmin)):
     tenant = await _load_company(tenant_id)
     data = payload.model_dump(exclude_unset=True)
-    await _apply_company_update(tenant, data)
-    await tenant.save()
+    tenant = await _update_company_safely(str(tenant.id), data)
     await _suspend_side_effects(tenant)
     await audit("platform.company_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant", entity_id=str(tenant.id),
                 details={"fields": ", ".join(sorted(data.keys())), "status": tenant.status})
@@ -267,8 +275,7 @@ async def edit_company_full(tenant_id: str, payload: UpdateCompanyRequest, ctx: 
 async def update_company_licensing(tenant_id: str, payload: UpdateCompanyRequest, ctx: AuthContext = Depends(superadmin)):
     tenant = await _load_company(tenant_id)
     data = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if k in ("max_users_limit", "status", "plan_name")}
-    await _apply_company_update(tenant, data)
-    await tenant.save()
+    tenant = await _update_company_safely(str(tenant.id), data)
     await _suspend_side_effects(tenant)
     await audit("platform.company_licensing_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
                 entity_id=str(tenant.id), details={k: str(v) for k, v in data.items()})
@@ -278,8 +285,7 @@ async def update_company_licensing(tenant_id: str, payload: UpdateCompanyRequest
 @router.patch("/companies/{tenant_id}/status")
 async def toggle_company_status(tenant_id: str, payload: ToggleCompanyStatusRequest, ctx: AuthContext = Depends(superadmin)):
     tenant = await _load_company(tenant_id)
-    await _apply_company_update(tenant, {"status": payload.status})
-    await tenant.save()
+    tenant = await _update_company_safely(str(tenant.id), {"status": payload.status})
     await _suspend_side_effects(tenant)
     await audit("platform.company_status_changed", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
                 entity_id=str(tenant.id), details={"status": tenant.status})

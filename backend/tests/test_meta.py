@@ -27,6 +27,7 @@ class FakeMeta:
 
     def __init__(self, monkeypatch, pages=None):
         self.calls = []
+        self.identity = {"id": "9001", "name": "Demo account"}
         self.pages = PAGES if pages is None else pages
         monkeypatch.setattr("app.services.meta_service._graph", self.graph)
 
@@ -40,7 +41,7 @@ class FakeMeta:
                 return {"access_token": "long-user-token"}
             return {"access_token": "app-token"}
         if path == "me":
-            return {"id": "9001", "name": "Demo account"}
+            return self.identity
         if path == "me/accounts":
             return {"data": self.pages}
         if path.endswith("/subscribed_apps"):
@@ -507,3 +508,30 @@ async def test_durable_meta_worker_retries_transient_errors_and_deduplicates(wor
     await run_meta_jobs_once()
     assert calls == ["99001", "99001"], "successful duplicate delivery must not fetch the lead again"
     assert await Lead.find({"tenant_id": str(world.tenant_a.id)}).count() == 1
+
+
+async def test_two_facebook_accounts_can_connect_pages_without_replacing_each_other(world, monkeypatch):
+    fake = FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    assert (await connect_page(world.admin_a, "1001")).status_code == 200
+    fake.identity = {"id": "9002", "name": "Another demo account"}
+    fake.pages = [PAGES[1]]
+    assert (await connect_page(world.admin_a, "1002")).status_code == 200
+    status = (await world.admin_a.get("/api/v1/meta/status")).json()
+    assert {row["account_id"] for row in status["connected_pages"]} == {"9001", "9002"}
+    assert len(status["connected_pages"]) == 2
+    assert ("DELETE", "1001/subscribed_apps") not in fake.calls
+
+
+async def test_concurrent_workspaces_cannot_claim_same_page(world, monkeypatch):
+    import asyncio
+    from app.services.meta_page_registry import pages
+    fake = FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    results = await asyncio.gather(connect_page(world.admin_a, "1001"),
+                                   connect_page(world.admin_b, "1001"))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    assert await pages().count_documents({"_id": "1001"}) == 1
+    assert fake.calls.count(("POST", "1001/subscribed_apps")) == 1

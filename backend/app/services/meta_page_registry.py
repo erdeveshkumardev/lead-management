@@ -30,11 +30,24 @@ def conflict():
 @asynccontextmanager
 async def tenant_operation(tenant_id):
     """Serialize changes to the compatibility projection across API replicas."""
-    locks = get_db()["meta_tenant_operations"]
+    async with _operation("meta_tenant_operations", tenant_id):
+        yield
+
+
+@asynccontextmanager
+async def page_operation(page_id):
+    """Serialize OAuth and legacy manual ownership changes for the same Page."""
+    async with _operation("meta_page_operations", page_id):
+        yield
+
+
+@asynccontextmanager
+async def _operation(collection, key):
+    locks = get_db()[collection]
     operation = uuid4().hex
     now = datetime.utcnow()
     try:
-        await locks.insert_one({"_id": tenant_id, "operation": operation,
+        await locks.insert_one({"_id": key, "operation": operation,
                                 "expires_at": now + timedelta(minutes=5)})
     except DuplicateKeyError:
         raise HTTPException(status_code=409, detail={
@@ -54,6 +67,7 @@ async def initialize(db):
     col = db[COLLECTION]
     await col.create_index([("tenant_id", 1), ("state", 1)], name="meta_tenant_state")
     await db["meta_tenant_operations"].create_index("expires_at", expireAfterSeconds=0)
+    await db["meta_page_operations"].create_index("expires_at", expireAfterSeconds=0)
     migrations = db["schema_migrations"]
     migration_id = "meta_page_registry_v1"
     marker = await migrations.find_one({"_id": migration_id})
@@ -124,10 +138,16 @@ async def sync_projection(tenant):
 
 
 async def connect(tenant, page, actor_id):
+    async with page_operation(page['id']):
+        return await _connect(tenant, page, actor_id)
+
+
+async def _connect(tenant, page, actor_id):
     from app.models.tenant import Tenant
     from app.services import meta_service
     tid, pid = str(tenant.id), page["id"]
     operation = uuid4().hex
+    had_connected = bool(await pages().find_one({"tenant_id": tid, "state": "connected"}, {"_id": 1}))
     token = decrypt_str(page["token"])
     if not token:
         raise HTTPException(status_code=400, detail="Facebook authorization is no longer valid. Sign in again.")
@@ -164,12 +184,18 @@ async def connect(tenant, page, actor_id):
          "$unset": {"operation": ""}})
     if not result.modified_count:
         raise HTTPException(status_code=409, detail="Page connection changed. Refresh and try again.")
-    await Tenant.get_motor_collection().update_one({"_id": tenant.id},
-        {"$set": {"integrations.facebook.is_enabled": True}})
+    if not had_connected:
+        await Tenant.get_motor_collection().update_one({"_id": tenant.id},
+            {"$set": {"integrations.facebook.is_enabled": True}})
     return await sync_projection(tenant)
 
 
 async def disconnect(tenant, page_id):
+    async with page_operation(page_id):
+        return await _disconnect(tenant, page_id)
+
+
+async def _disconnect(tenant, page_id):
     from app.services import meta_service
     tid = str(tenant.id)
     operation = uuid4().hex

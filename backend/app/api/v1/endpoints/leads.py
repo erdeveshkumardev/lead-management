@@ -253,11 +253,20 @@ async def export_leads_csv(
     await rate_limiter.enforce(f"export:{ctx.user_id}", 5, 300, "Export limit reached. Please try again in a few minutes.")
     query = _build_list_query(ctx, tid, stage=stage, source=source, category=category, assigned_to=assigned_to,
                               date_filter=date_filter, start_date=start_date, end_date=end_date, search=search)
-    rows = await find_lead_summaries(query, limit=50_000)
-    await audit("lead.exported", ctx=ctx, tenant_id=tid, entity_type="lead", details={"rows": len(rows)})
+    total = await Lead.get_motor_collection().count_documents(query, limit=50_000)
+    await audit("lead.exported", ctx=ctx, tenant_id=tid, entity_type="lead", details={"rows": total})
+
+    async def rows():
+        for offset in range(0, total, 500):
+            batch = await find_lead_summaries(query, skip=offset, limit=min(500, total - offset),
+                                              sort=[("created_at", -1), ("_id", -1)])
+            for row in batch:
+                yield row
+            if len(batch) < 500:
+                break
     filename = f"leads_{local_today().isoformat()}.csv"
     return StreamingResponse(
-        csv_service.leads_to_csv_rows(rows), media_type="text/csv; charset=utf-8",
+        csv_service.leads_to_csv_stream(rows()), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 

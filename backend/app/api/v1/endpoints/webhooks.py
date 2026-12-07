@@ -130,6 +130,10 @@ async def _ingest(provider: str, tenant: Tenant, records) -> Dict[str, Any]:
             created += int(not is_dup)
         except ValueError:
             rejected += 1
+        except HTTPException as exc:
+            if exc.status_code in (409, 429, 503):
+                raise HTTPException(status_code=503, detail="Lead ingestion is busy. Please retry.", headers={"Retry-After": "2"})
+            raise
         except Exception:
             rejected += 1
             logger.exception("Failed to ingest %s lead for tenant %s", provider, tenant.id)

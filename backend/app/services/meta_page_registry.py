@@ -113,6 +113,11 @@ async def connected_pages(tenant_id):
     return await pages().find({"tenant_id": tenant_id, "state": "connected"}).sort("_id", 1).to_list(length=None)
 
 
+async def unfinished_pages(tenant_id):
+    return await pages().find({"tenant_id": tenant_id, "state": {"$in": ["connecting", "disconnecting"]}},
+        {"name": 1, "state": 1}).sort("_id", 1).to_list(length=None)
+
+
 async def record_health(owner, health):
     """Ignore stale checks from a previous authorization generation."""
     await pages().update_one({"_id": owner.page_id, "tenant_id": str(owner.id),
@@ -170,10 +175,16 @@ async def _connect(tenant, page, actor_id):
     if old and old["tenant_id"] != tid:
         raise conflict()
     if old:
-        result = await pages().update_one({"_id": pid, "tenant_id": tid, "state": "connected",
-                                          "operation": {"$exists": False}}, {"$set": {"operation": operation}})
+        # A fresh authorized OAuth selection by the same owner may recover a crashed
+        # operation. The distributed Page lock is held throughout this operation.
+        claim = {"_id": pid, "tenant_id": tid, "state": old["state"]}
+        if "operation" in old:
+            claim["operation"] = old["operation"]
+        else:
+            claim["operation"] = {"$exists": False}
+        result = await pages().update_one(claim, {"$set": {"operation": operation}})
         if not result.modified_count:
-            raise HTTPException(status_code=409, detail="This Page has an unfinished connection operation. Contact support.")
+            raise HTTPException(status_code=409, detail="Page operation changed. Refresh and retry.")
     else:
         try:
             await pages().insert_one({"_id": pid, "tenant_id": tid, "name": page["name"],
@@ -214,8 +225,14 @@ async def _disconnect(tenant, page_id):
     row = await pages().find_one({"_id": page_id, "tenant_id": tid})
     if not row:
         raise HTTPException(status_code=404, detail="Facebook Page not found in this workspace.")
-    result = await pages().update_one({"_id": page_id, "tenant_id": tid, "state": "connected",
-        "operation": {"$exists": False}}, {"$set": {"state": "disconnecting", "operation": operation}})
+    if row["state"] == "connecting":
+        raise HTTPException(status_code=409, detail="Complete a fresh Facebook reconnection before disconnecting this Page.")
+    claim = {"_id": page_id, "tenant_id": tid, "state": row["state"]}
+    if "operation" in row:
+        claim["operation"] = row["operation"]
+    else:
+        claim["operation"] = {"$exists": False}
+    result = await pages().update_one(claim, {"$set": {"state": "disconnecting", "operation": operation}})
     if not result.modified_count:
         raise HTTPException(status_code=409, detail="This Page has an unfinished connection operation. Contact support.")
     warning = None

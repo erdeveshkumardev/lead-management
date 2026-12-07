@@ -111,7 +111,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, notice }) 
     // Deliberately the same message whether or not the address has an account.
     setInfoMsg(
       'If this address has an account, a reset link has been sent and is valid for a short time. ' +
-        'No e-mail? Ask your company administrator to reset your password from Team & Permissions.'
+        'No e-mail? Ask your company administrator to reset your password from Users & Permissions.'
     );
   };
 

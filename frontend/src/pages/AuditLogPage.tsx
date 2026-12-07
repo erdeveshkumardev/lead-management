@@ -30,7 +30,7 @@ const CATEGORIES: Array<{ value: string; label: string }> = [
   { value: '', label: 'Everything' },
   { value: 'auth.', label: 'Sign-in & passwords' },
   { value: 'security.', label: 'Blocked attempts' },
-  { value: 'team.', label: 'Team & permissions' },
+  { value: 'team.', label: 'Users & permissions' },
   { value: 'lead.', label: 'Leads' },
   { value: 'invoice.', label: 'Billing' },
   { value: 'tenant.', label: 'Company settings & integrations' },

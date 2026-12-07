@@ -27,7 +27,7 @@ import {
   LiveAlertPrefs, desktopNotificationState, formatSourceLabel, loadLiveAlertPrefs,
   playLeadChime, requestDesktopNotificationPermission, saveLiveAlertPrefs, showDesktopLeadNotification,
 } from './utils/leadNotifications';
-import { Zap, X, CheckCircle2, Sliders, ShieldCheck, Building2, Bell, ChevronRight, AlertCircle, LogOut, Loader2, Menu, Volume2, VolumeX, Radio } from 'lucide-react';
+import { Zap, X, CheckCircle2, Sliders, ShieldCheck, Bell, ChevronRight, AlertCircle, LogOut, Loader2, Menu, Volume2, VolumeX, Radio, Facebook } from 'lucide-react';
 
 /** Reads the one-time token from a "#/reset-password?token=…" link (the part after # never reaches a server). */
 const readResetToken = (): string | null => {
@@ -73,6 +73,7 @@ export function App() {
   const canManageStages = can(currentUser, 'settings_manage') && !isSuperAdmin;
 
   const [currentTab, setCurrentTab] = useState<string>('kanban');
+  const [focusIntegrationsTick, setFocusIntegrationsTick] = useState<number>(0);
   const [stages, setStages] = useState<PipelineStage[]>([]);
   const [kanbanData, setKanbanData] = useState<Record<string, Lead[]>>({});
   const [selectedLeadForDetail, setSelectedLeadForDetail] = useState<Lead | null>(null);
@@ -416,7 +417,7 @@ export function App() {
       case 'company_masters':
         return { title: 'Company CRM Masters Configuration', subtitle: 'Manage Lead Categories (Hot/Warm/Cold), Sources, Lost Reasons, Follow-up Types, & Campaigns' };
       case 'team':
-        return { title: 'Team & Granular Permission Manager', subtitle: 'Add managers, sales staff, and allocate permissions' };
+        return { title: 'Users & Permissions', subtitle: 'Add managers, sales staff, and allocate permissions' };
       case 'dashboard':
         return { title: 'Sales Performance & Financial Analytics', subtitle: 'Real-time overview of revenue, conversion rates & pipelines' };
       case 'kanban':
@@ -428,7 +429,7 @@ export function App() {
       case 'products':
         return { title: 'Product & Pricing Catalog', subtitle: 'Master items with GST tax rates and SKU management' };
       case 'settings':
-        return { title: 'Company & Marketplace API Settings', subtitle: 'IndiaMART, Facebook, TradeIndia, Justdial API credentials, GST profile & bank ledger' };
+        return { title: 'API Settings', subtitle: 'IndiaMART, Facebook, TradeIndia, Justdial API credentials, GST profile & bank ledger' };
       case 'audit':
         return isSuperAdmin
           ? { title: 'Platform Security & Audit Trail', subtitle: 'Sign-ins, administrative actions and blocked attempts across every company' }
@@ -465,7 +466,7 @@ export function App() {
       {/* 3. Main Workspace Area */}
       <div className="flex-1 min-w-0 flex flex-col h-screen overflow-hidden bg-slate-950">
         {/* Top Header Bar */}
-        <header className="h-16 border-b border-slate-800 bg-slate-900/80 px-3 sm:px-6 flex items-center justify-between shrink-0 backdrop-blur-md z-30">
+        <header className="h-14 border-b border-slate-800 bg-slate-900/80 px-3 sm:px-6 flex items-center justify-between shrink-0 backdrop-blur-md z-30">
           <button
             type="button"
             onClick={() => setMobileNavOpen(true)}
@@ -474,13 +475,27 @@ export function App() {
           >
             <Menu className="h-4 w-4" />
           </button>
-          <div className="min-w-0 mr-2 sm:mr-4 flex-1">
-            <h1 className="text-sm sm:text-base font-extrabold text-white tracking-tight truncate">{headerInfo.title}</h1>
-            <p className="text-[11px] text-slate-400 hidden sm:block truncate">{headerInfo.subtitle}</p>
-          </div>
+          <div className="flex-1" />
 
           {/* Quick Action Badges */}
           <div className="flex items-center space-x-1.5 sm:space-x-3 shrink-0 whitespace-nowrap">
+            {/* Quick link to API Settings -> Meta / Facebook Lead Ads */}
+            {allowedTabs.includes('settings') && !isSuperAdmin && !gated && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCurrentTab('settings');
+                  setFocusIntegrationsTick((n) => n + 1);
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 transition-all shadow-sm cursor-pointer"
+                title="Open API Settings to connect Facebook / Instagram Lead Ads"
+              >
+                <Facebook className="h-3.5 w-3.5 text-blue-400" />
+                <span className="hidden sm:inline">Connect with Facebook</span>
+                <span className="sm:hidden">Facebook</span>
+              </button>
+            )}
+
             {/* Pipeline Stage Customizer Button (when on Kanban) */}
             {currentTab === 'kanban' && canManageStages && !gated && (
               <button
@@ -502,17 +517,6 @@ export function App() {
                 <span className="hidden sm:inline">Create Test Lead</span>
                 <span className="sm:hidden">Test</span>
               </button>
-            )}
-
-            {/* Tenant Badge */}
-            {tenantInfo && (
-              <div className="hidden md:flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-800/80 border border-slate-700/80 text-xs">
-                <Building2 className="h-3.5 w-3.5 text-slate-400" />
-                <span className="font-semibold text-slate-200">{tenantInfo.company_name}</span>
-                <span className="text-[10px] text-indigo-400 font-bold bg-indigo-500/10 px-1.5 py-0.5 rounded border border-indigo-500/20">
-                  Seat Limit: {tenantInfo.max_users_limit || 5}
-                </span>
-              </div>
             )}
 
             {/* Live Lead Stream & Desktop Alert Controls */}
@@ -622,13 +626,13 @@ export function App() {
             {currentUser && (
               <button
                 onClick={() => setShowProfileModal(true)}
-                className="flex items-center gap-2 p-1.5 pr-3 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 text-slate-200 transition-colors cursor-pointer group"
+                className="flex items-center gap-2 p-1 pr-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 text-slate-200 transition-colors cursor-pointer group"
                 title="View & Edit Profile / Change Password"
               >
-                <div className="h-7 w-7 rounded-lg bg-indigo-500/20 text-indigo-300 font-bold flex items-center justify-center text-xs border border-indigo-400/30 group-hover:scale-105 transition-transform">
+                <div className="h-6 w-6 rounded-lg bg-indigo-500/20 text-indigo-300 font-bold flex items-center justify-center text-[11px] border border-indigo-400/30 group-hover:scale-105 transition-transform">
                   {currentUser.full_name?.charAt(0)?.toUpperCase() || 'U'}
                 </div>
-                <span className="text-xs font-bold text-white hidden sm:inline max-w-[110px] truncate">
+                <span className="text-[11px] font-semibold text-white hidden sm:inline max-w-[110px] truncate">
                   {currentUser.full_name}
                 </span>
               </button>
@@ -681,6 +685,16 @@ export function App() {
               </div>
             ) : (
               <>
+                {/* Compact menu title inside white workspace area (only for views without an inner page header) */}
+                {(currentTab === 'dashboard' || currentTab === 'meta_platform') && (
+                  <div className="mb-4 pb-3 border-b border-slate-100">
+                    <h1 className="text-xs sm:text-sm font-bold text-slate-900 tracking-tight">{headerInfo.title}</h1>
+                    {headerInfo.subtitle && (
+                      <p className="text-[11px] text-slate-500 mt-0.5">{headerInfo.subtitle}</p>
+                    )}
+                  </div>
+                )}
+
                 {/* Platform administration (super admin only) */}
                 {currentTab === 'superadmin' && isSuperAdmin && <SuperAdminPortal />}
                 {currentTab === 'global_masters' && isSuperAdmin && <GlobalMastersPortal />}
@@ -742,7 +756,9 @@ export function App() {
                 {currentTab === 'products' && !isSuperAdmin && <ProductsPage currentUser={currentUser} />}
 
                 {/* Company settings */}
-                {currentTab === 'settings' && allowedTabs.includes('settings') && <SettingsPage currentUser={currentUser} tenantId={activeTenantId} />}
+                {currentTab === 'settings' && allowedTabs.includes('settings') && (
+                  <SettingsPage currentUser={currentUser} tenantId={activeTenantId} focusIntegrationsTick={focusIntegrationsTick} />
+                )}
               </>
             )}
           </div>
@@ -834,7 +850,7 @@ export function App() {
 
       {/* 6. My profile, password, two-factor sign-in and signed-in devices */}
       {showProfileModal && !gated && (
-        <UserProfileModal currentUser={currentUser} onClose={() => setShowProfileModal(false)} onLogout={handleLogout} />
+        <UserProfileModal currentUser={currentUser} tenantInfo={tenantInfo} onClose={() => setShowProfileModal(false)} onLogout={handleLogout} />
       )}
 
       {/* Incoming real-time lead alert toast */}

@@ -12,10 +12,11 @@ import { AlertCircle, Building2, CheckCircle2, Copy, Eye, KeyRound, RefreshCw, S
 interface SettingsPageProps {
   currentUser?: CurrentUser | null;
   tenantId?: string;
+  focusIntegrationsTick?: number;
 }
 
 type Provider = 'indiamart' | 'facebook' | 'tradeindia' | 'justdial' | 'website';
-const PROVIDERS: Provider[] = ['indiamart', 'facebook', 'tradeindia', 'justdial', 'website'];
+const PROVIDERS: Provider[] = ['facebook', 'indiamart', 'tradeindia', 'justdial', 'website'];
 
 interface ProviderState {
   is_enabled: boolean;
@@ -86,9 +87,13 @@ const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
 const PIN_RE = /^[1-9][0-9]{5}$/;
 
-export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, tenantId }) => {
+export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, tenantId, focusIntegrationsTick }) => {
   const allowed = can(currentUser, 'settings_manage') && currentUser?.role !== 'super_admin';
   const [activeTab, setActiveTab] = useState<'communications' | 'integrations' | 'profile' | 'custom_fields'>('integrations');
+
+  useEffect(() => {
+    if (focusIntegrationsTick) setActiveTab('integrations');
+  }, [focusIntegrationsTick]);
 
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState('');
@@ -556,51 +561,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, tenantI
 
       {activeTab === 'integrations' && integrationsLoaded && (
         <form onSubmit={handleSaveIntegrations} className="space-y-5 text-xs">
-          {/* IndiaMART */}
-          <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-sm space-y-4">
-            {cardHeader('indiamart', 'IM', 'bg-red-50 text-red-600 border-red-200', 'IndiaMART Lead Manager', 'Buyer enquiries by Push API (instant) and/or Pull API (scheduled).')}
-            {im.is_enabled ? (
-              <div className="space-y-4">
-                {urlBox(
-                  'indiamart',
-                  'Push API listener URL',
-                  'Enter this address as the Push API / webhook URL in your IndiaMART Lead Manager CRM integration. IndiaMART needs an https address that answers within a few seconds.'
-                )}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="font-semibold text-slate-700">Pull API CRM key (optional)</label>
-                      {revealButton('indiamart')}
-                    </div>
-                    <SecretInput value={im.crm_key} onChange={(v) => setProvider('indiamart', { crm_key: v })} placeholder="glusr_crm_key from IndiaMART" />
-                    <p className="text-[10px] text-slate-400 mt-1">Only needed for the Pull API. It lets the CRM fetch enquiries itself as a back-up to the push.</p>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
-                      <input type="checkbox" checked={im.auto_sync} onChange={(e) => setProvider('indiamart', { auto_sync: e.target.checked })} className="rounded h-4 w-4" />
-                      <span>Fetch new enquiries automatically (Pull API)</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handleSyncIndiamart}
-                      disabled={syncing}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-bold hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                      <span>{syncing ? 'Fetching…' : 'Fetch now'}</span>
-                    </button>
-                    <p className="text-[10px] text-slate-400">
-                      {im.last_sync_at ? `Last fetch: ${formatIndianDateTime(im.last_sync_at)}${im.last_sync_status ? ` - ${im.last_sync_status}` : ''}` : 'Not fetched yet.'} IndiaMART
-                      allows one fetch every 5 minutes; save a new key before fetching.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              disabledNote('Disabled: IndiaMART calls to your listener address are refused. Switch it on if you receive buyer enquiries from IndiaMART.')
-            )}
-          </div>
-
           {/* Meta / Facebook */}
           <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-sm space-y-4">
             {cardHeader('facebook', 'FB', 'bg-blue-50 text-blue-600 border-blue-200', 'Meta / Facebook Lead Ads', 'Leads from Facebook and Instagram lead forms.')}
@@ -662,6 +622,51 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, tenantI
               </details>
             ) : (
               disabledNote('Switched off: manual Meta calls are refused. Use "Connect with Facebook" above, or switch it on for the manual set-up.')
+            )}
+          </div>
+
+          {/* IndiaMART */}
+          <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-sm space-y-4">
+            {cardHeader('indiamart', 'IM', 'bg-red-50 text-red-600 border-red-200', 'IndiaMART Lead Manager', 'Buyer enquiries by Push API (instant) and/or Pull API (scheduled).')}
+            {im.is_enabled ? (
+              <div className="space-y-4">
+                {urlBox(
+                  'indiamart',
+                  'Push API listener URL',
+                  'Enter this address as the Push API / webhook URL in your IndiaMART Lead Manager CRM integration. IndiaMART needs an https address that answers within a few seconds.'
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="font-semibold text-slate-700">Pull API CRM key (optional)</label>
+                      {revealButton('indiamart')}
+                    </div>
+                    <SecretInput value={im.crm_key} onChange={(v) => setProvider('indiamart', { crm_key: v })} placeholder="glusr_crm_key from IndiaMART" />
+                    <p className="text-[10px] text-slate-400 mt-1">Only needed for the Pull API. It lets the CRM fetch enquiries itself as a back-up to the push.</p>
+                  </div>
+                  <div className="space-y-2">
+                    <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                      <input type="checkbox" checked={im.auto_sync} onChange={(e) => setProvider('indiamart', { auto_sync: e.target.checked })} className="rounded h-4 w-4" />
+                      <span>Fetch new enquiries automatically (Pull API)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleSyncIndiamart}
+                      disabled={syncing}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-bold hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                      <span>{syncing ? 'Fetching…' : 'Fetch now'}</span>
+                    </button>
+                    <p className="text-[10px] text-slate-400">
+                      {im.last_sync_at ? `Last fetch: ${formatIndianDateTime(im.last_sync_at)}${im.last_sync_status ? ` - ${im.last_sync_status}` : ''}` : 'Not fetched yet.'} IndiaMART
+                      allows one fetch every 5 minutes; save a new key before fetching.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              disabledNote('Disabled: IndiaMART calls to your listener address are refused. Switch it on if you receive buyer enquiries from IndiaMART.')
             )}
           </div>
 

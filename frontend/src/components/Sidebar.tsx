@@ -35,17 +35,17 @@ interface SidebarProps {
 
 const NAV_ITEMS = [
   { id: 'superadmin', label: 'Tenants & Licensing', icon: Building2 },
-  { id: 'global_masters', label: 'Global Masters', icon: Globe },
   { id: 'meta_platform', label: 'Meta (Facebook) App', icon: Link2 },
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'kanban', label: 'Kanban Pipeline', icon: KanbanSquare },
   { id: 'leads', label: 'All Leads', icon: Users },
   { id: 'invoices', label: 'Invoices & Bills', icon: Receipt },
-  { id: 'company_masters', label: 'CRM Masters', icon: Sliders },
-  { id: 'team', label: 'Team & Permissions', icon: UserPlus },
-  { id: 'products', label: 'Products Master', icon: Package },
-  { id: 'settings', label: 'Company & API Settings', icon: Settings },
+  { id: 'team', label: 'Users & Permissions', icon: UserPlus },
+  { id: 'settings', label: 'API Settings', icon: Settings },
   { id: 'audit', label: 'Security & Audit Log', icon: ShieldCheck },
+  { id: 'products', label: 'Products Master', icon: Package },
+  { id: 'company_masters', label: 'CRM Masters', icon: Sliders },
+  { id: 'global_masters', label: 'Global Masters', icon: Globe },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -145,10 +145,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Middle: Left Menu Navigation */}
       <div className="flex-1 overflow-y-auto p-4 space-y-1.5 kanban-col">
-        <span className="px-3 text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-2">
-          Workspace Navigation
-        </span>
-
         {navItems.map((item) => {
           const Icon = item.icon;
           const isActive = currentTab === item.id;

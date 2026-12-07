@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { api, apiMessage, CurrentUser, isApiError, UserProfile } from '../services/api';
+import { api, apiMessage, CurrentUser, isApiError, TenantInfo, UserProfile } from '../services/api';
 import { PasswordChecklist, PasswordInput } from './PasswordInput';
 import { TwoFactorSetup } from './TwoFactorSetup';
 import { passwordIsAcceptable } from '../utils/password';
@@ -29,6 +29,7 @@ import {
 
 interface UserProfileModalProps {
   currentUser: CurrentUser;
+  tenantInfo?: TenantInfo | null;
   onClose: () => void;
   /** Optional: the session itself is refreshed by the API client. */
   onUserUpdated?: (updated: CurrentUser) => void;
@@ -56,6 +57,7 @@ const describeDevice = (userAgent?: string | null): string => {
 
 export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   currentUser,
+  tenantInfo,
   onClose,
   onUserUpdated,
   onLogout,
@@ -259,17 +261,24 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
               {fullName?.charAt(0)?.toUpperCase() || 'U'}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <h3 className="text-xl font-black text-white tracking-tight truncate">{fullName}</h3>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base sm:text-lg font-bold text-white tracking-tight truncate">{fullName}</h3>
                 <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-indigo-500/30 text-indigo-200 border border-indigo-400/30">
                   {currentUser.role.replace('_', ' ')}
                 </span>
               </div>
               <p className="text-xs text-slate-300 mt-0.5 truncate">{currentUser.email}</p>
-              <p className="text-[11px] text-indigo-300 mt-1 flex items-center gap-1.5 font-semibold">
-                <Building2 className="h-3.5 w-3.5" />
-                <span>{profile?.company_name || (isSuperAdmin ? 'Platform Administration' : 'Company workspace')}</span>
-              </p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-semibold text-indigo-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <Building2 className="h-3.5 w-3.5" />
+                  <span>{profile?.company_name || tenantInfo?.company_name || (isSuperAdmin ? 'Platform Administration' : 'Company workspace')}</span>
+                </span>
+                {!isSuperAdmin && tenantInfo && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-200 border border-indigo-400/30">
+                    Seat Limit: {tenantInfo.max_users_limit || 5}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 

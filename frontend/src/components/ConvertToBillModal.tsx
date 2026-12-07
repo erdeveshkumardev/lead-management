@@ -162,7 +162,7 @@ export const ConvertToBillModal: React.FC<ConvertToBillModalProps> = ({ lead, cu
   if (gstinError) problems.push(`Customer ${gstinError}`);
   if (pincode && !/^[1-9][0-9]{5}$/.test(pincode.trim())) problems.push('PIN code must be 6 digits.');
   if (isBill && !placeOfSupply) problems.push("Select the customer's state (place of supply) or enter their GSTIN.");
-  if (isBill && !sellerHasGstin) problems.push('Your company GSTIN is missing. Add it in Company & API Settings before issuing tax invoices.');
+  if (isBill && !sellerHasGstin) problems.push('Your company GSTIN is missing. Add it in API Settings before issuing tax invoices.');
   if (dueDate && dueDate < todayIso()) problems.push('Due date cannot be in the past.');
   if (isBill && totals.grand <= 0) problems.push('The invoice total must be more than zero.');
 

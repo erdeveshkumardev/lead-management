@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
 from app.core.database import get_db
-from app.core.crypto import decrypt_str
+from app.core.crypto import decrypt_str, encrypt_str
 
 COLLECTION = "meta_page_connections"
 
@@ -80,7 +80,7 @@ async def initialize(db):
             try:
                 await col.insert_one({"_id": fb.account_id, "tenant_id": str(tenant.id),
                                       "name": fb.page_name or fb.account_id,
-                                      "token": fb.api_key, "generation": connection_version(tenant),
+                                      "token": encrypt_str(fb.api_key), "generation": connection_version(tenant),
                                       "connected_at": fb.last_sync_at, "state": "connected",
                                       "connected_by": None, "legacy_migrated": True})
             except DuplicateKeyError:
@@ -100,7 +100,7 @@ async def connected_pages(tenant_id):
 
 def public_page(row, enabled=True):
     return {"page_id": row["_id"], "page_name": row["name"], "connected_at": row.get("connected_at"),
-            "connected_by": row.get("connected_by"), "status": "connected" if enabled else "paused"}
+            "account_id": row.get("account_id"), "account_name": row.get("account_name"), "status": "connected" if enabled else "paused"}
 
 
 async def sync_projection(tenant):
@@ -159,7 +159,8 @@ async def connect(tenant, page, actor_id):
         raise
     result = await pages().update_one({"_id": pid, "tenant_id": tid, "operation": operation},
         {"$set": {"name": page["name"], "token": page["token"], "generation": uuid4().hex,
-                  "connected_at": datetime.utcnow(), "state": "connected", "connected_by": actor_id},
+                  "connected_at": datetime.utcnow(), "state": "connected", "connected_by": actor_id,
+                  "account_id": page.get("account_id"), "account_name": page.get("account_name")},
          "$unset": {"operation": ""}})
     if not result.modified_count:
         raise HTTPException(status_code=409, detail="Page connection changed. Refresh and try again.")

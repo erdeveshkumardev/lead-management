@@ -227,6 +227,9 @@ async def test_shared_meta_webhook_routes_each_page_to_its_company(world, client
 
     ok = await client.post(url, content=raw, headers=sign(raw))
     assert ok.status_code == 200 and ok.json()["received"] == 1
+    from app.services.meta_worker import run_meta_jobs_once
+    assert fetched == []  # the webhook only persists the job
+    await run_meta_jobs_once()
     assert fetched == [("555111", "PAGE-TOKEN-1")], "the lead is read with the Page token of the company that owns the Page"
     lead = await Lead.find_one({})
     assert lead.tenant_id == str(world.tenant_a.id) and lead.source == "facebook" and lead.full_name == "Meera Shah"
@@ -423,7 +426,10 @@ async def test_multiple_pages_keep_independent_tokens_and_ownership(world, clien
         headers = {"Content-Type": "application/json", "X-Hub-Signature-256": "sha256=" + hmac.new(APP_SECRET.encode(), body, hashlib.sha256).hexdigest()}
         result = await client.post("/api/v1/webhooks/meta", content=body, headers=headers)
         assert result.status_code == 200 and result.json()["received"] == 1
-    assert fetched == [("88101", "PAGE-TOKEN-1"), ("88102", "PAGE-TOKEN-2")]
+    from app.services.meta_worker import run_meta_jobs_once
+    assert fetched == []
+    await run_meta_jobs_once()
+    assert sorted(fetched) == [("88101", "PAGE-TOKEN-1"), ("88102", "PAGE-TOKEN-2")]
     assert await Lead.find({"tenant_id": str(world.tenant_a.id)}).count() == 2
     assert await Lead.find({"tenant_id": str(world.tenant_b.id)}).count() == 0
 

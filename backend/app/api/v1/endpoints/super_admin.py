@@ -19,7 +19,7 @@ from app.models.invoice import Invoice
 from app.models.lead import Lead
 from app.models.tenant import Tenant
 from app.models.user import User, get_default_permissions_for_role
-from app.services import auth_service, facebook_raw_service, meta_authorization
+from app.services import auth_service, facebook_raw_service, meta_authorization, meta_page_registry
 from app.services.notification_service import NotificationService
 
 router = APIRouter(prefix="/super-admin", tags=["Super Admin Platform Management"])
@@ -103,6 +103,8 @@ async def _apply_company_update(tenant: Tenant, data: Dict[str, Any]) -> None:
             raise HTTPException(status_code=400, detail=f"status must be one of: {', '.join(sorted(STATUSES))}.")
         if tenant.status != new_status:
             tenant.integrations.facebook.connection_id = uuid4().hex
+            tenant.integrations.facebook.meta_epoch = uuid4().hex
+            tenant.integrations.facebook.meta_epoch_at = datetime.utcnow()
         tenant.status = new_status
         tenant.is_active = new_status != "SUSPENDED"
     if "gstin" in data and data["gstin"] is not None:
@@ -394,17 +396,6 @@ async def list_facebook_raw_data(
     ]):
         summary = {k: int(row.get(k) or 0) for k in summary}
 
-    connected_by_page: Dict[str, Tuple[str, str]] = {}
-    async for tenant_doc in Tenant.get_motor_collection().find(
-        {"integrations.facebook.account_id": {"$nin": [None, ""]}, "integrations.facebook.connected_via": "oauth"},
-        {"company_name": 1, "integrations.facebook.account_id": 1},
-    ):
-        pid = str((tenant_doc.get("integrations") or {}).get("facebook", {}).get("account_id") or "")
-        if pid:
-            owner = await meta_authorization.authorized_page(pid)
-            if owner:
-                connected_by_page[pid] = (str(owner.id), owner.company_name)
-
     pages: List[Dict[str, Any]] = []
     async for row in col.aggregate([
         {"$match": {"page_id": {"$nin": [None, ""]}}},
@@ -422,7 +413,8 @@ async def list_facebook_raw_data(
         {"$limit": 100},
     ]):
         pid = str(row["_id"])
-        mapped_id, mapped_name = connected_by_page.get(pid, (None, None))
+        owner = await meta_authorization.authorized_page(pid)
+        mapped_id, mapped_name = (str(owner.id), owner.company_name) if owner else (None, None)
         pages.append({
             "page_id": pid,
             "total": int(row.get("total") or 0),

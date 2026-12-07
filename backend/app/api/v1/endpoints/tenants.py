@@ -1,4 +1,5 @@
 from uuid import uuid4
+from contextlib import nullcontext
 import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -292,20 +293,22 @@ async def update_tenant_integrations(tenant_id: str, payload: UpdateIntegrations
             if provider == "indiamart" and cfg.status == "Error" and any(c.startswith("indiamart.") for c in changed):
                 cfg.status = "Configured"
         fb = tenant.integrations.facebook
-        if fb.connected_via == "manual" and fb.account_id and ("facebook" in payload.integrations):
-            owner = await meta_page_registry.pages().find_one({"_id": fb.account_id})
-            if owner or await Tenant.find_one({"integrations.facebook.account_id": fb.account_id,
-                    "integrations.facebook.connected_via": {"$in": ["manual", "oauth"]}, "_id": {"$ne": tenant.id}}):
-                raise meta_page_registry.conflict()
-        # Write only changed integration fields so unrelated settings and background sync
-        # cannot overwrite each other with stale copies of the tenant document.
-        current = tenant.integrations.model_dump()
-        fields = {"updated_at": datetime.utcnow()}
-        for provider, values in current.items():
-            for key, value in values.items():
-                if value != previous[provider][key]:
-                    fields[f"integrations.{provider}.{key}"] = value
-        await Tenant.get_motor_collection().update_one({"_id": tenant.id}, {"$set": fields})
+        manual_page = fb.account_id if fb.connected_via == "manual" and "facebook" in payload.integrations else None
+        async with (meta_page_registry.page_operation(manual_page) if manual_page else nullcontext()):
+            if fb.connected_via == "manual" and fb.account_id and ("facebook" in payload.integrations):
+                owner = await meta_page_registry.pages().find_one({"_id": fb.account_id})
+                if owner or await Tenant.find_one({"integrations.facebook.account_id": fb.account_id,
+                        "integrations.facebook.connected_via": {"$in": ["manual", "oauth"]}, "_id": {"$ne": tenant.id}}):
+                    raise meta_page_registry.conflict()
+            # Write only changed integration fields so unrelated settings and background sync
+            # cannot overwrite each other with stale copies of the tenant document.
+            current = tenant.integrations.model_dump()
+            fields = {"updated_at": datetime.utcnow()}
+            for provider, values in current.items():
+                for key, value in values.items():
+                    if value != previous[provider][key]:
+                        fields[f"integrations.{provider}.{key}"] = value
+            await Tenant.get_motor_collection().update_one({"_id": tenant.id}, {"$set": fields})
         tenant = await _get_tenant(ctx, tenant_id)
         await audit("tenant.integrations_updated", ctx=ctx, tenant_id=str(tenant.id), entity_type="tenant",
                     entity_id=str(tenant.id), details={"changed": ", ".join(sorted(set(changed)))})

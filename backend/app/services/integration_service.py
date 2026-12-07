@@ -23,6 +23,7 @@ logger = logging.getLogger("app.integrations")
 _TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 _last_meta_fetch_error: ContextVar[Optional[str]] = ContextVar("last_meta_fetch_error", default=None)
 _last_meta_fetch_retryable: ContextVar[bool] = ContextVar("last_meta_fetch_retryable", default=False)
+_last_meta_fetch_code: ContextVar[Optional[int]] = ContextVar("last_meta_fetch_code", default=None)
 
 
 def get_last_meta_fetch_error() -> Optional[str]:
@@ -36,6 +37,7 @@ _META_LEAD_FIELDS_BASIC = "id,created_time,field_data,form_id,ad_id,campaign_id"
 async def fetch_meta_lead(leadgen_id: str, page_access_token: str) -> Optional[Dict[str, Any]]:
     _last_meta_fetch_error.set(None)
     _last_meta_fetch_retryable.set(False)
+    _last_meta_fetch_code.set(None)
     if not leadgen_id.isdigit():
         _last_meta_fetch_error.set("Invalid numeric leadgen_id.")
         return None
@@ -52,6 +54,7 @@ async def fetch_meta_lead(leadgen_id: str, page_access_token: str) -> Optional[D
                 error = (resp.json() or {}).get("error") or {}
             except ValueError:
                 error = {}
+            _last_meta_fetch_code.set(error.get("code"))
             _last_meta_fetch_retryable.set(resp.status_code == 429 or resp.status_code >= 500
                 or error.get("code") in (1, 2, 4, 17, 32, 613) or error.get("is_transient") is True)
             msg = str(error.get("message") or "").strip()[:200]
@@ -146,9 +149,15 @@ async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_
     from app.services.facebook_raw_service import clear_raw_payloads
     clear_raw_payloads(raw)
     _last_meta_fetch_retryable.set(False)
+    _last_meta_fetch_code.set(None)
+    from app.services.meta_page_registry import record_health
     try:
         lead_obj = await fetch_meta_lead(raw.leadgen_id or "", decrypt_str(tenant.encrypted_token))
         if not lead_obj:
+            if _last_meta_fetch_code.get() in (190, 10, 200):
+                await record_health(tenant, "reconnect_required")
+            elif _last_meta_fetch_retryable.get():
+                await record_health(tenant, "temporary_error")
             raise ValueError("Graph lead fetch failed")
         if str(lead_obj.get("id")) != raw.leadgen_id:
             raise ValueError("Lead ID mismatch")
@@ -170,6 +179,7 @@ async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_
         lead_obj.setdefault("ad_id", raw.ad_id)
         lead, is_dup = await process_and_save_lead(FacebookAdapter().parse_payload(lead_obj, tenant_id),
             actor_id=actor_id, actor_name=actor_name or "Meta integration", auto_assign=auto_assign)
+        await record_health(tenant, "healthy")
         raw.graph_fetch_status = "fetched"
         raw.graph_fetch_error = None
         raw.graph_fetched_at = datetime.utcnow()

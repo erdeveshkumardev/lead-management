@@ -371,14 +371,7 @@ async def meta_platform_webhook(request: Request, background_tasks: BackgroundTa
         raw_stored += 1
 
         if tenant and can_fetch_graph:
-            background_tasks.add_task(
-                process_meta_leadgen,
-                str(tenant.id),
-                page_token,
-                {**value, "page_id": page_id},
-                raw_record_id=str(raw_doc.id),
-                tenant_name=tenant.company_name,
-            )
+            # The persisted raw delivery is the durable job; the worker retrieves it.
             handled += 1
         else:
             unmapped += 1

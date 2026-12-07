@@ -7,7 +7,7 @@ interface MetaConnectPanelProps {
   flash: (type: 'success' | 'error', text: string) => void;
 }
 type PendingPage = { id: string; name: string; availability?: 'available' | 'connected' | 'unavailable' };
-type ConnectedPage = { page_id: string; page_name: string; account_id?: string; account_name?: string; connected_at?: string; status: string };
+type ConnectedPage = { page_id: string; page_name: string; account_id?: string; account_name?: string; connected_at?: string; status: string; health?: string; health_checked_at?: string };
 type Result = { page_id: string; page_name: string; status: string; message?: string };
 type MetaStatus = { platform_ready: boolean; connected_pages?: ConnectedPage[]; pending_pages?: PendingPage[]; is_enabled: boolean };
 const MAX_SELECTION = 10;
@@ -135,6 +135,26 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
     }
   };
 
+  const checkPage = async (pageId: string) => {
+    setBusy('check:' + pageId);
+    try {
+      const res = await api.checkMetaPage(pageId);
+      if (isApiError(res)) flash('error', apiMessage(res, 'Page health check failed.'));
+      else {
+        const health = res.health;
+        flash(health === 'page_access_verified' ? 'success' : 'error', health === 'page_access_verified'
+          ? 'Page access verified. Submit a test lead to verify lead retrieval.'
+          : health === 'reconnect_required' ? 'Facebook access needs to be renewed. Reconnect this Page.'
+          : 'Page access could not be verified. Try again later.');
+        await load();
+      }
+    } catch {
+      flash('error', 'Page health check failed. Please retry.');
+    } finally {
+      setBusy('');
+    }
+  };
+
   const pages = status?.pending_pages || [];
   const connected = status?.connected_pages || [];
   const groups = new Set(connected.map(page => page.account_id).filter(Boolean));
@@ -180,9 +200,10 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 font-bold text-blue-700">{page.page_name.slice(0, 1).toUpperCase()}</div>
                 <div className="min-w-0 flex-1"><h5 className="break-words font-bold text-slate-900">{page.page_name}</h5><p className="mt-1 break-words text-[11px] text-slate-500">{page.account_name || 'Account identity unavailable'} · ID {page.page_id}</p></div>
-                <span className={'flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold ' + (page.status === 'paused' ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700')}><CheckCircle2 className="h-3 w-3" />{page.status === 'paused' ? 'Paused' : 'Connected'}</span>
+                <span title={page.health_checked_at ? `Last health check: ${new Date(page.health_checked_at).toLocaleString()}` : "Access has not been checked yet"} className={'flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold ' + (page.status === 'reconnect_required' ? 'bg-rose-50 text-rose-700' : page.status === 'paused' || page.health === 'temporary_error' ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700')}><CheckCircle2 className="h-3 w-3" />{page.status === 'reconnect_required' ? 'Reconnect required' : page.status === 'paused' ? 'Paused' : page.health === 'temporary_error' ? 'Temporary error' : 'Connected'}</span>
               </div>
               <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                <button type="button" disabled={disabled || page.status === 'paused'} onClick={() => void checkPage(page.page_id)} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"><ShieldCheck className="h-3.5 w-3.5" />{busy === 'check:' + page.page_id ? 'Checking…' : 'Check access'}</button>
                 {confirmDisconnect === page.page_id ? <><span className="mr-auto text-xs text-slate-600">Stop future leads from this Page only?</span><button type="button" disabled={disabled} onClick={() => void disconnect(page.page_id)} className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50">{busy === page.page_id ? 'Disconnecting…' : 'Confirm disconnect'}</button><button type="button" disabled={disabled} onClick={() => setConfirmDisconnect(null)} className="rounded-lg border px-3 py-1.5 text-xs">Cancel</button></> : <><button type="button" disabled={disabled || !status?.platform_ready} onClick={start} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"><RefreshCw className="h-3 w-3" />Reconnect</button><button type="button" disabled={disabled} onClick={() => setConfirmDisconnect(page.page_id)} className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"><Unlink className="h-3 w-3" />Disconnect</button></>}
               </div>
             </article>)}

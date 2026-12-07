@@ -306,7 +306,7 @@ async def website_form_capture(tenant_id: str, request: Request, token: Optional
 
 
 # ----------------------------------------------------------------- Meta: one app for every company
-async def _tenant_for_meta_page(page_id: str) -> Optional[Tenant]:
+async def _tenant_for_meta_page(page_id: str) -> Optional[meta_authorization.AuthorizedPage]:
     """The company that connected this Facebook Page through "Connect with Facebook" (if it is still active)."""
     return await meta_authorization.authorized_page(page_id)
 
@@ -353,7 +353,7 @@ async def meta_platform_webhook(request: Request, background_tasks: BackgroundTa
             and leadgen_id.isdigit()) else None
         if tenant and not meta_authorization.event_after_connection(tenant, event.get("event_time")):
             tenant = None
-        page_token = decrypt_str(tenant.integrations.facebook.api_key) if tenant else None
+        page_token = decrypt_str(tenant.encrypted_token) if tenant else None
         can_fetch_graph = field == "leadgen" and bool(leadgen_id) and bool(page_token)
         initial_fetch_status = (
             "not_fetched" if can_fetch_graph

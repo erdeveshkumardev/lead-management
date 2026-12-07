@@ -256,17 +256,10 @@ async def export_leads_csv(
     total = await Lead.get_motor_collection().count_documents(query, limit=50_000)
     await audit("lead.exported", ctx=ctx, tenant_id=tid, entity_type="lead", details={"rows": total})
 
-    async def rows():
-        for offset in range(0, total, 500):
-            batch = await find_lead_summaries(query, skip=offset, limit=min(500, total - offset),
-                                              sort=[("created_at", -1), ("_id", -1)])
-            for row in batch:
-                yield row
-            if len(batch) < 500:
-                break
+    from app.services.lead_service import iter_lead_summaries
     filename = f"leads_{local_today().isoformat()}.csv"
     return StreamingResponse(
-        csv_service.leads_to_csv_stream(rows()), media_type="text/csv; charset=utf-8",
+        csv_service.leads_to_csv_stream(iter_lead_summaries(query, limit=50_000)), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 

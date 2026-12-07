@@ -24,3 +24,51 @@ async def test_paginated_directory_with_1000_companies(client):
     assert (await root_client.get(url, headers=headers, params={"limit": 101})).status_code == 422
     assert (await client.get(url)).status_code == 401
     await root_client.aclose()
+
+
+async def test_concurrent_marketplace_ingestion_is_tenant_scoped(world):
+    import asyncio
+    from app.models.lead import Lead
+    from app.services.adapters.base import StandardLeadDTO
+    from app.services.lead_service import process_and_save_lead
+
+    async def ingest(tenant, source, external_id):
+        dto = StandardLeadDTO(tenant_id=str(tenant.id), source=source, source_lead_id=external_id,
+                              full_name="Concurrent Customer", email="concurrent@example.com",
+                              phone="9825012345")
+        return await process_and_save_lead(dto, notify=False)
+
+    outcomes = await asyncio.gather(*(
+        ingest(world.tenant_a, source, str(i % 2))
+        for i, source in enumerate(["indiamart", "tradeindia", "justdial", "website"] * 3)
+    ))
+    assert sum(not duplicate for _, duplicate in outcomes) == 1
+    assert await Lead.find({"tenant_id": str(world.tenant_a.id)}).count() == 1
+    _, duplicate = await ingest(world.tenant_b, "indiamart", "0")
+    assert not duplicate
+    assert await Lead.find({"tenant_id": str(world.tenant_b.id)}).count() == 1
+
+
+async def test_page_health_is_private_and_reconnect_clears_stale_health(world, monkeypatch):
+    from app.services import meta_service
+    from tests.test_meta import FakeMeta, configure_platform, connect_page
+    FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    assert (await connect_page(world.admin_a, "1001")).status_code == 200
+
+    async def check(page_id, token):
+        assert page_id == "1001" and token == "PAGE-TOKEN-1"
+        return "reconnect_required"
+
+    monkeypatch.setattr(meta_service, "check_page_health", check)
+    path = "/api/v1/meta/pages/1001/check"
+    assert (await world.admin_b.post(path)).status_code == 404
+    checked = await world.admin_a.post(path)
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["connected_pages"][0]["status"] == "reconnect_required"
+    assert "PAGE-TOKEN" not in checked.text
+    assert (await connect_page(world.admin_a, "1001")).status_code == 200
+    status = (await world.admin_a.get("/api/v1/meta/status")).json()
+    assert status["connected_pages"][0]["health"] == "unknown"
+    await root_client.aclose()

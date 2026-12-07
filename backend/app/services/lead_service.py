@@ -132,7 +132,7 @@ async def find_existing_lead(dto: StandardLeadDTO, phone: str, email: Optional[s
             **base,
             "$or": [
                 {"source": dto.source, "source_lead_id": dto.source_lead_id},
-                {"timeline.metadata.source_lead_id": dto.source_lead_id, "timeline.metadata.raw_source": dto.source},
+                {"timeline": {"$elemMatch": {"metadata.source_lead_id": dto.source_lead_id, "metadata.raw_source": dto.source}}},
             ],
         })
         if seen:
@@ -337,6 +337,17 @@ async def find_lead_summaries(query: Dict[str, Any], *, skip: int = 0, limit: in
     """Lean list rows straight from MongoDB (no timelines / raw payloads are loaded for list views)."""
     cursor = Lead.get_motor_collection().find(query, SUMMARY_EXCLUDE).sort(sort or [("created_at", -1)]).skip(skip).limit(limit)
     return [_clean_lead_doc(doc) async for doc in cursor]
+
+
+async def iter_lead_summaries(query: Dict[str, Any], *, limit: int = 50_000):
+    """Stream a single sorted cursor instead of repeatedly offset-paging a changing collection."""
+    cursor = Lead.get_motor_collection().find(query, SUMMARY_EXCLUDE).sort(
+        [("created_at", -1), ("_id", -1)]).limit(limit).batch_size(500)
+    try:
+        async for doc in cursor:
+            yield _clean_lead_doc(doc)
+    finally:
+        await cursor.close()
 
 
 def serialize_lead(lead: Lead) -> Dict[str, Any]:

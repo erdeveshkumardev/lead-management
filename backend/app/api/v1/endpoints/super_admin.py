@@ -1,5 +1,6 @@
 """Platform administration. Every endpoint requires the super_admin role (with 2FA enforced by policy)."""
 import re
+import asyncio
 from uuid import uuid4
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -189,6 +190,33 @@ async def list_all_companies(ctx: AuthContext = Depends(superadmin)):
     leads = await _counts_by_tenant(Lead.get_motor_collection(), {"is_deleted": {"$ne": True}})
     invoices = await _counts_by_tenant(Invoice.get_motor_collection(), {})
     return [_company_view(t, users.get(str(t.id), 0), leads.get(str(t.id), 0), invoices.get(str(t.id), 0)) for t in tenants]
+
+
+@router.get("/companies/page")
+async def page_companies(skip: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100),
+                         search: Optional[str] = Query(None, max_length=100),
+                         status: Optional[str] = None, ctx: AuthContext = Depends(superadmin)):
+    query: Dict[str, Any] = {}
+    if search and search.strip():
+        pattern = {"$regex": safe_regex(search, 100), "$options": "i"}
+        query["$or"] = [{field: pattern} for field in ("company_name", "company_admin_email", "email", "city")]
+    if status:
+        if status not in STATUSES:
+            raise HTTPException(status_code=400, detail="Unsupported company status.")
+        query["status"] = status
+    tenants, total = await asyncio.gather(
+        Tenant.find(query).sort("-created_at", "-_id").skip(skip).limit(limit).to_list(),
+        Tenant.find(query).count(),
+    )
+    ids = [str(tenant.id) for tenant in tenants]
+    match = {"tenant_id": {"$in": ids}}
+    users, leads, invoices = await asyncio.gather(
+        _counts_by_tenant(User.get_motor_collection(), {**match, "is_active": True}),
+        _counts_by_tenant(Lead.get_motor_collection(), {**match, "is_deleted": {"$ne": True}}),
+        _counts_by_tenant(Invoice.get_motor_collection(), match),
+    )
+    return {"items": [_company_view(t, users.get(str(t.id), 0), leads.get(str(t.id), 0), invoices.get(str(t.id), 0)) for t in tenants],
+            "total": total, "skip": skip, "limit": limit}
 
 
 @router.post("/companies", status_code=201)

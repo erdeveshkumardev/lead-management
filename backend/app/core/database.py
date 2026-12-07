@@ -90,6 +90,8 @@ async def init_db(max_retries: int = 5, retry_delay: float = 2.0, client: Option
                 await db_client.admin.command("ping")
             await init_beanie(database=db_client[settings.DATABASE_NAME], document_models=DOCUMENT_MODELS)
             await ensure_meta_page_index(db_client[settings.DATABASE_NAME])
+            from app.services.meta_page_registry import initialize
+            await initialize(db_client[settings.DATABASE_NAME])
             _is_db_initialized = True
             logger.info("MongoDB connected and Beanie initialised (database=%s)", settings.DATABASE_NAME)
             return

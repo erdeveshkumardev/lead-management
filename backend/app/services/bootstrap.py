@@ -38,6 +38,7 @@ async def ensure_indexes() -> None:
     db = get_db()
     specs = [
         ("refresh_sessions", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "session_ttl"}),
+        ("lead_ingestion_claims", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "lead_ingestion_claim_ttl"}),
         ("meta_event_claims", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "meta_event_claim_ttl"}),
         ("indiamart_sync_claims", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "indiamart_claim_ttl"}),
         ("tenants", [("created_at", DESCENDING), ("_id", DESCENDING)], {"name": "tenant_directory_order"}),

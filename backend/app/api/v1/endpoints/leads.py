@@ -428,19 +428,32 @@ async def send_followup_whatsapp_alerts(tenant_id: Optional[str] = None, staff_u
             unassigned += 1
 
     results: List[Dict[str, Any]] = []
-    notified = 0
-    for user_id, staff_leads in by_staff.items():
+
+    async def notify_member(user_id, staff_leads):
         member = await get_document_by_id(User, user_id)
         if not member or member.tenant_id != tid or not member.is_active:
-            continue
-        outcome = await NotificationService.notify_staff_pending_followups(tenant, member, staff_leads)
-        results.append({
+            return None
+        # Repeated or concurrent requests must not spam a staff member.
+        allowed = await rate_limiter.hit(f"fu-recipient:{tid}:{user_id}", 1, 60)
+        if not allowed:
+            outcome = {"status": "skipped", "message": "A reminder was requested recently. Try again in a minute."}
+        else:
+            try:
+                outcome = await NotificationService.notify_staff_pending_followups(tenant, member, staff_leads)
+            except Exception:
+                outcome = {"status": "error", "message": "Reminder could not be sent. Check the gateway settings."}
+        return {
             "staff_id": user_id, "staff_name": member.full_name, "phone": member.whatsapp_number or member.phone,
             "pending_count": len(staff_leads), "status": outcome.get("status"),
             "whatsapp_link": outcome.get("whatsapp_link"), "message": outcome.get("message"),
-        })
-        if outcome.get("status") in ("success", "simulated"):
-            notified += 1
+        }
+
+    # Bounded fan-out, retaining the existing per-recipient response contract.
+    items = list(by_staff.items())
+    for offset in range(0, len(items), 4):
+        batch = await asyncio.gather(*(notify_member(uid, rows) for uid, rows in items[offset:offset + 4]))
+        results.extend(row for row in batch if row is not None)
+    notified = sum(row["status"] in ("success", "simulated") for row in results)
     await audit("lead.followup_alerts_sent", ctx=ctx, tenant_id=tid, details={"staff": notified, "pending_leads": len(leads)})
     return {
         "status": "success",

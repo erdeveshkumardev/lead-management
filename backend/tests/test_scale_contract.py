@@ -72,3 +72,28 @@ async def test_page_health_is_private_and_reconnect_clears_stale_health(world, m
     status = (await world.admin_a.get("/api/v1/meta/status")).json()
     assert status["connected_pages"][0]["health"] == "unknown"
     await root_client.aclose()
+
+
+async def test_interrupted_page_is_recoverable_only_by_its_owner(world, monkeypatch):
+    from app.services import meta_page_registry
+    from tests.test_meta import FakeMeta, configure_platform, connect_page
+
+    FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    registry = meta_page_registry.pages()
+    await registry.insert_one({"_id": "1001", "tenant_id": str(world.tenant_a.id),
+                               "name": "Alpha Page", "state": "connecting", "operation": "interrupted"})
+    assert (await connect_page(world.admin_b, "1001")).status_code == 409
+    status = (await world.admin_a.get("/api/v1/meta/status")).json()
+    assert status["unfinished_pages"][0]["page_id"] == "1001"
+    assert not (await world.admin_b.get("/api/v1/meta/status")).json()["unfinished_pages"]
+    recovered = await connect_page(world.admin_a, "1001")
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["connected_pages"][0]["page_id"] == "1001"
+    assert not recovered.json()["unfinished_pages"]
+    await registry.update_one({"_id": "1001"}, {"$set": {"state": "disconnecting", "operation": "interrupted"}})
+    result = await world.admin_a.post("/api/v1/meta/disconnect?page_id=1001")
+    assert result.status_code == 200, result.text
+    assert not await registry.find_one({"_id": "1001"})
+    await root_client.aclose()

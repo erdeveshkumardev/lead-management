@@ -39,6 +39,8 @@ class FakeMeta:
             if params.get("grant_type") == "fb_exchange_token":
                 return {"access_token": "long-user-token"}
             return {"access_token": "app-token"}
+        if path == "me":
+            return {"id": "9001", "name": "Demo account"}
         if path == "me/accounts":
             return {"data": self.pages}
         if path.endswith("/subscribed_apps"):
@@ -381,3 +383,81 @@ async def test_meta_page_unique_index_allows_unconnected_companies_and_blocks_du
     await collection.update_one({"_id": a.id}, {"$set": fields})
     with pytest.raises(DuplicateKeyError):
         await collection.update_one({"_id": b.id}, {"$set": fields})
+
+
+async def test_multiple_pages_keep_independent_tokens_and_ownership(world, client, monkeypatch):
+    fake = FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    admin = world.admin_a
+    started = await admin.post("/api/v1/meta/connect/start")
+    state = parse_qs(urlparse(started.json()["url"]).query)["state"][0]
+    assert (await admin.client.get("/api/v1/meta/callback", params={"code": "abc", "state": state})).status_code == 303
+    selected = await admin.post("/api/v1/meta/connect/select-many", json={"page_ids": ["1001", "1002"]})
+    assert selected.status_code == 200, selected.text
+    assert selected.json()["status"] == "success"
+    assert {row["page_id"] for row in selected.json()["connected_pages"]} == {"1001", "1002"}
+    assert "PAGE-TOKEN" not in selected.text
+    assert ("DELETE", "1001/subscribed_apps") not in fake.calls
+    from app.services.meta_authorization import authorized_page, connection_version
+    one = await authorized_page("1001")
+    two = await authorized_page("1002")
+    assert str(one.id) == str(two.id) == str(world.tenant_a.id)
+    assert decrypt_str(one.encrypted_token) == "PAGE-TOKEN-1"
+    assert decrypt_str(two.encrypted_token) == "PAGE-TOKEN-2"
+    generation = connection_version(two)
+    assert (await connect_page(world.admin_b, "1002")).status_code == 409
+    assert (await world.admin_b.post("/api/v1/meta/disconnect?page_id=1002")).status_code == 404
+
+    fetched = []
+    async def fake_fetch(leadgen_id, token):
+        fetched.append((leadgen_id, token))
+        return {"id": leadgen_id, "field_data": [{"name": "full_name", "values": ["Demo " + leadgen_id]},
+                    {"name": "email", "values": [leadgen_id + "@example.com"]}]}
+
+    monkeypatch.setattr("app.services.integration_service.fetch_meta_lead", fake_fetch)
+    for pid, lead_id in [("1001", "88101"), ("1002", "88102")]:
+        payload = {"object": "page", "entry": [{"id": pid, "time": int(datetime.now(timezone.utc).timestamp()),
+            "changes": [{"field": "leadgen", "value": {"leadgen_id": lead_id, "page_id": pid}}]}]}
+        body = json.dumps(payload).encode()
+        headers = {"Content-Type": "application/json", "X-Hub-Signature-256": "sha256=" + hmac.new(APP_SECRET.encode(), body, hashlib.sha256).hexdigest()}
+        result = await client.post("/api/v1/webhooks/meta", content=body, headers=headers)
+        assert result.status_code == 200 and result.json()["received"] == 1
+    assert fetched == [("88101", "PAGE-TOKEN-1"), ("88102", "PAGE-TOKEN-2")]
+    assert await Lead.find({"tenant_id": str(world.tenant_a.id)}).count() == 2
+    assert await Lead.find({"tenant_id": str(world.tenant_b.id)}).count() == 0
+
+    assert (await admin.post("/api/v1/meta/disconnect")).status_code == 400
+    removed = await admin.post("/api/v1/meta/disconnect?page_id=1001")
+    assert removed.status_code == 200, removed.text
+    assert [p["page_id"] for p in removed.json()["connected_pages"]] == ["1002"]
+    assert await authorized_page("1001") is None
+    assert connection_version(await authorized_page("1002")) == generation
+    assert ("DELETE", "1002/subscribed_apps") not in fake.calls
+    assert (await connect_page(world.admin_b, "1001")).status_code == 200
+    assert str((await authorized_page("1001")).id) == str(world.tenant_b.id)
+
+
+async def test_page_registry_migrates_existing_generation(db):
+    from app.core.database import get_db
+    from app.core.crypto import encrypt_str
+    from app.services.meta_page_registry import initialize, pages
+    from app.services.meta_authorization import authorized_page, connection_version
+    from tests.conftest import make_tenant
+    tenant = await make_tenant("Migration Tenant")
+    fb = tenant.integrations.facebook
+    fb.is_enabled = True
+    fb.account_id = "80001"
+    fb.page_name = "Migrated Page"
+    fb.connected_via = "oauth"
+    fb.api_key = encrypt_str("legacy-token")
+    fb.connection_id = "existing-generation"
+    fb.last_sync_at = datetime.utcnow()
+    await tenant.save()
+    await get_db()["schema_migrations"].delete_one({"_id": "meta_page_registry_v1"})
+    await initialize(get_db())
+    await initialize(get_db())
+    assert await pages().count_documents({"_id": "80001"}) == 1
+    owner = await authorized_page("80001")
+    assert owner and connection_version(owner) == "existing-generation"
+    assert decrypt_str(owner.encrypted_token) == "legacy-token"

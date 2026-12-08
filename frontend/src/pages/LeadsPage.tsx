@@ -1,3 +1,4 @@
+import { FacebookPageLabel } from '../components/FacebookPageLabel';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lead, api, apiMessage, can, isApiError, CurrentUser, PipelineStage, TeamMember } from '../services/api';
 import { leadKey, onLeadStreamEvent } from '../utils/leadEvents';
@@ -1001,6 +1002,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                       {/* Source */}
                       <td className="p-3.5">
                         {getSourceBadge(l.source)}
+                        <FacebookPageLabel lead={l} />
                       </td>
 
                       {/* Category (Hot, Warm, Cold) with Quick Dropdown */}

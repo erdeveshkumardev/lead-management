@@ -27,6 +27,8 @@ class StandardLeadDTO(BaseModel):
     tenant_id: str
     source: str
     source_lead_id: Optional[str] = None
+    facebook_page_id: Optional[str] = None
+    facebook_page_name: Optional[str] = None
 
     full_name: str
     phone: str = ""

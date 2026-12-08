@@ -431,6 +431,16 @@ async def test_multiple_pages_keep_independent_tokens_and_ownership(world, clien
     assert fetched == []
     await run_meta_jobs_once()
     assert sorted(fetched) == [("88101", "PAGE-TOKEN-1"), ("88102", "PAGE-TOKEN-2")]
+    page_names = {"1001": "Alpha Page", "1002": "Alpha Second Page"}
+    records = await Lead.find({"tenant_id": str(world.tenant_a.id)}).to_list()
+    assert {lead.facebook_page_id: lead.facebook_page_name for lead in records} == page_names
+    response = await admin.get("/api/v1/leads/")
+    assert response.status_code == 200
+    assert {row["facebook_page_id"]: row["facebook_page_name"] for row in response.json()["items"]} == page_names
+    kanban = await admin.get("/api/v1/leads/kanban")
+    assert kanban.status_code == 200
+    assert {row["facebook_page_id"]: row["facebook_page_name"] for rows in kanban.json().values() for row in rows} == page_names
+
     assert await Lead.find({"tenant_id": str(world.tenant_a.id)}).count() == 2
     assert await Lead.find({"tenant_id": str(world.tenant_b.id)}).count() == 0
 

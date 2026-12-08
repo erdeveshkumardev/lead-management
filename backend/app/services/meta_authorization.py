@@ -17,6 +17,7 @@ class AuthorizedPage:
     encrypted_token: str
     generation: str
     connected_at: Optional[datetime]
+    page_name: Optional[str] = None
 
     @property
     def id(self):
@@ -61,7 +62,7 @@ async def authorized_page(page_id):
                               "integrations.facebook.connected_via": {"$in": ["oauth", "manual"]},
                               "_id": {"$ne": tenant.id}}):
         return None
-    return AuthorizedPage(tenant, page_id, row["token"], row["generation"], row.get("connected_at"))
+    return AuthorizedPage(tenant, page_id, row["token"], row["generation"], row.get("connected_at"), row.get("name"))
 
 
 def event_after_connection(owner, event_time):

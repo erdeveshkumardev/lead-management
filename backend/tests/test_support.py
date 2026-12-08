@@ -73,3 +73,31 @@ async def test_authenticated_functional_api_error_is_captured(world):
     assert issue["samples"][0]["http_status"] == 400
     assert issue["route"].endswith("/leads/")
     assert "No Contact" not in str(issue)
+
+
+async def test_manual_redaction_covers_bearer_and_labelled_credentials():
+    text = support.safe_text("API key: demo-secret\nAuthorization: Bearer sample-token\nContact me at demo@example.com")
+    assert "demo-secret" not in text and "sample-token" not in text and "demo@example.com" not in text
+
+
+async def test_historical_page_name_lookup_never_uses_other_workspace(world):
+    from app.models.lead import Lead
+    from app.services.meta_page_registry import pages
+    tid = str(world.tenant_a.id)
+    other = str(world.tenant_b.id)
+    await pages().insert_many([
+        {"_id": "11001", "tenant_id": tid, "state": "connected", "name": "Old Page Current Name"},
+        {"_id": "11002", "tenant_id": other, "state": "connected", "name": "Private Other Page"},
+    ])
+    await Lead.insert_many([
+        Lead(tenant_id=tid, source="facebook", full_name="Old A", phone="9825011111", custom_fields={"facebook_page_id": "11001"}),
+        Lead(tenant_id=tid, source="facebook", full_name="Old B", phone="9825022222", custom_fields={"facebook_page_id": "11002"}),
+    ])
+    result = await world.admin_a.get("/api/v1/leads/")
+    assert result.status_code == 200
+    rows = {row["full_name"]: row for row in result.json()["items"]}
+    assert rows["Old A"]["facebook_page_name"] == "Old Page Current Name"
+    assert rows["Old A"]["facebook_page_name_current"] is True
+    assert not rows["Old B"].get("facebook_page_name")
+    assert rows["Old B"]["facebook_page_id"] == "11002"
+    assert "Private Other Page" not in result.text

@@ -177,7 +177,10 @@ async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_
         lead_obj["page_id"] = raw.page_id
         lead_obj.setdefault("form_id", raw.form_id)
         lead_obj.setdefault("ad_id", raw.ad_id)
-        lead, is_dup = await process_and_save_lead(FacebookAdapter().parse_payload(lead_obj, tenant_id),
+        dto = FacebookAdapter().parse_payload(lead_obj, tenant_id)
+        dto.facebook_page_id = tenant.page_id
+        dto.facebook_page_name = tenant.page_name
+        lead, is_dup = await process_and_save_lead(dto,
             actor_id=actor_id, actor_name=actor_name or "Meta integration", auto_assign=auto_assign)
         await record_health(tenant, "healthy")
         raw.graph_fetch_status = "fetched"
@@ -220,12 +223,16 @@ async def process_meta_leadgen(tenant_id, page_access_token, event, *, raw_recor
         return
     if lead_obj.get("page_id") and str(lead_obj["page_id"]) != page_id:
         return
-    if not await meta_authorization.authorized_manual(tenant_id, page_id, page_access_token):
+    owner = await meta_authorization.authorized_manual(tenant_id, page_id, page_access_token)
+    if not owner:
         return
     lead_obj["page_id"] = page_id
     lead_obj.setdefault("form_id", event.get("form_id"))
     lead_obj.setdefault("ad_id", event.get("ad_id"))
-    await process_and_save_lead(FacebookAdapter().parse_payload(lead_obj, tenant_id))
+    dto = FacebookAdapter().parse_payload(lead_obj, tenant_id)
+    dto.facebook_page_id = page_id
+    dto.facebook_page_name = owner.integrations.facebook.page_name
+    await process_and_save_lead(dto)
 
 
 def _indiamart_time(dt: datetime) -> str:

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from app.core.deps import AuthContext, get_current_user
 from app.core.rate_limiter import enforce
 from app.models.tenant import Tenant
+from app.models.user import User
 from app.services import support_service as support
 
 router = APIRouter(prefix="/support", tags=["Support"])
@@ -43,7 +44,7 @@ def scope(ctx, tenant_id=None):
         return {"tenant_id": tenant_id} if tenant_id else {}
     if tenant_id and tenant_id != ctx.tenant_id:
         raise HTTPException(403, "Access to another company's reports is not allowed.")
-    query = {"tenant_id": ctx.tenant_id}
+    query = {"tenant_id": ctx.tenant_id, "origin": "manual"}
     if ctx.role != "company_admin":
         query["actor_id"] = ctx.user_id
     return query
@@ -92,7 +93,7 @@ async def list_tickets(tenant_id: Optional[str] = None, status: Optional[Status]
     query = scope(ctx, tenant_id)
     if status:
         query["status"] = status
-    if origin:
+    if origin and ctx.is_super_admin:
         query["origin"] = origin
     if severity:
         query["severity"] = severity
@@ -114,12 +115,24 @@ async def list_tickets(tenant_id: Optional[str] = None, status: Optional[Status]
         tids = list({ObjectId(row["tenant_id"]) for row in rows if ObjectId.is_valid(row["tenant_id"])})
         async for t in Tenant.get_motor_collection().find({"_id": {"$in": tids}}, {"company_name": 1}):
             names[str(t["_id"])] = t.get("company_name", "Company")
+    if rows and (ctx.is_super_admin or ctx.role == "company_admin"):
+        actor_ids = list({ObjectId(row["actor_id"]) for row in rows if ObjectId.is_valid(row.get("actor_id"))})
+        actors = {}
+        async for actor in User.get_motor_collection().find({"_id": {"$in": actor_ids}}, {"full_name": 1, "tenant_id": 1}):
+            actors[(str(actor["_id"]), actor.get("tenant_id"))] = actor.get("full_name")
+        for row in rows:
+            row["actor_name"] = actors.get((row.get("actor_id"), row["tenant_id"]))
     return {"items": [view(row, ctx, names) for row in rows], "total": total, "skip": skip, "limit": limit}
 
 
 @router.get("/tickets/{ticket_id}")
 async def ticket_detail(ticket_id: str, ctx: AuthContext = Depends(get_current_user)):
-    return view(await support.collection().find_one({**scope(ctx), "_id": ticket_id}), ctx)
+    row = await support.collection().find_one({**scope(ctx), "_id": ticket_id})
+    if row and (ctx.is_super_admin or ctx.role == "company_admin") and ObjectId.is_valid(row.get("actor_id")):
+        actor = await User.get_motor_collection().find_one({"_id": ObjectId(row["actor_id"]), "tenant_id": row["tenant_id"]}, {"full_name": 1})
+        if actor:
+            row["actor_name"] = actor.get("full_name")
+    return view(row, ctx)
 
 
 @router.patch("/tickets/{ticket_id}")

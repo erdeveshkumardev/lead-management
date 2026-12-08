@@ -239,7 +239,8 @@ async def _process_and_save_lead(
                 performed_by_id=actor_id or "SYSTEM",
                 performed_by_name=actor_name or "Ingestion Worker",
                 metadata={"raw_source": dto.source, "source_lead_id": dto.source_lead_id,
-                          "payload": cap_json_size(raw_payload, 4000)},
+                          "payload": cap_json_size(raw_payload, 4000),
+                          "facebook_page_id": dto.facebook_page_id, "facebook_page_name": dto.facebook_page_name},
             ))
             if dto.product_inquired and not lead.product_inquired:
                 lead.product_inquired = clean_text(dto.product_inquired, 300)
@@ -264,6 +265,8 @@ async def _process_and_save_lead(
         tenant_id=dto.tenant_id,
         source=(dto.source or "manual").lower()[:30],
         source_lead_id=clean_text(dto.source_lead_id, 120),
+        facebook_page_id=clean_text(dto.facebook_page_id, 40),
+        facebook_page_name=clean_text(dto.facebook_page_name, 150),
         full_name=clean_text(dto.full_name, 200) or "Unknown",
         phone=phone,
         email=email,
@@ -336,7 +339,31 @@ async def find_lead_summaries(query: Dict[str, Any], *, skip: int = 0, limit: in
                               sort: Optional[List[Tuple[str, int]]] = None) -> List[Dict[str, Any]]:
     """Lean list rows straight from MongoDB (no timelines / raw payloads are loaded for list views)."""
     cursor = Lead.get_motor_collection().find(query, SUMMARY_EXCLUDE).sort(sort or [("created_at", -1)]).skip(skip).limit(limit)
-    return [_clean_lead_doc(doc) async for doc in cursor]
+    rows = [_clean_lead_doc(doc) async for doc in cursor]
+    await enrich_legacy_page_names(rows)
+    return rows
+
+
+async def enrich_legacy_page_names(rows: List[Dict[str, Any]]) -> None:
+    """Resolve old Page IDs only within the original tenant, in bounded batched lookups.
+    A renamed Page's current name is explicitly distinguished from a stored snapshot.
+    """
+    from app.services.meta_page_registry import pages
+    groups = {}
+    for row in rows:
+        if row.get("source") != "facebook" or row.get("facebook_page_name"):
+            continue
+        pid = str(row.get("facebook_page_id") or (row.get("custom_fields") or {}).get("facebook_page_id") or "")
+        if not pid.isascii() or not pid.isdigit() or len(pid) > 40:
+            continue
+        row["facebook_page_id"] = pid
+        groups.setdefault(row["tenant_id"], {}).setdefault(pid, []).append(row)
+    for tid, by_id in groups.items():
+        async for page in pages().find({"tenant_id": tid, "_id": {"$in": list(by_id)}, "state": "connected"},
+                                       {"name": 1}):
+            for row in by_id[page["_id"]]:
+                row["facebook_page_name"] = page.get("name")
+                row["facebook_page_name_current"] = True
 
 
 async def iter_lead_summaries(query: Dict[str, Any], *, limit: int = 50_000):

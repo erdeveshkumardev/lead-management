@@ -407,3 +407,22 @@ async def check_page_connection(page_id: str, ctx: AuthContext = Depends(company
     result = await meta_service.check_page_health(page_id, decrypt_str(owner.encrypted_token) or "")
     await meta_page_registry.record_health(owner, result)
     return {"status": "success", "health": result, **await _connection_view(await _company_tenant(ctx))}
+
+
+class PagePicturesRequest(BaseModel):
+    page_ids: List[str] = Field(min_length=1, max_length=12)
+
+
+@router.post("/pages/pictures")
+async def page_pictures(payload: PagePicturesRequest, response: Response,
+                        ctx: AuthContext = Depends(company_settings)):
+    """Decorative profile photos only. Access is restricted to the current workspace."""
+    from app.services.meta_pictures import thumbnails
+    tenant = await _company_tenant(ctx)
+    if any(not pid.isascii() or not pid.isdigit() or len(pid) > 40 for pid in payload.page_ids):
+        raise HTTPException(400, "Invalid Facebook Page ID.")
+    response.headers["Cache-Control"] = "private, no-store"
+    # An optional image should never prevent the connection manager from loading.
+    if not await rate_limiter.hit(f"meta-pictures:{tenant.id}", 20, 60):
+        return {"images": {}}
+    return {"images": await thumbnails(str(tenant.id), payload.page_ids)}

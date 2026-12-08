@@ -129,7 +129,7 @@ async def ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_n
         await claims.delete_one({"_id": key, "owner": owner})
 
 
-async def _record_meta_failure(raw, *, retryable):
+async def _record_meta_failure(raw, *, retryable, exc=None):
     raw.graph_fetch_status = "failed"
     raw.graph_fetch_error = "Lead import failed."
     raw.distribution_status = "failed"
@@ -140,7 +140,8 @@ async def _record_meta_failure(raw, *, retryable):
     await raw.save()
     from app.services.support_service import capture
     await capture(raw.authorized_tenant_id, origin="integration", category="integration", severity="high" if not raw.retryable else "medium",
-                  event="meta_lead_import_failed", module="meta", resource_id=raw.page_id)
+                  event="meta_lead_import_failed", module="meta", resource_id=raw.page_id, exc=exc,
+                  error_code=_last_meta_fetch_code.get())
 
 
 async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_name=None,
@@ -200,7 +201,7 @@ async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_
         return ("duplicate" if is_dup else "created"), str(lead.id), "Lead imported into its authorized workspace."
     except Exception as exc:
         logger.warning("Meta import failed (tenant=%s)", tenant_id)
-        await _record_meta_failure(raw, retryable=isinstance(exc, (httpx.HTTPError, asyncio.TimeoutError)) or (isinstance(exc, HTTPException) and exc.status_code in (409, 429, 503)) or _last_meta_fetch_retryable.get())
+        await _record_meta_failure(raw, retryable=isinstance(exc, (httpx.HTTPError, asyncio.TimeoutError)) or (isinstance(exc, HTTPException) and exc.status_code in (409, 429, 503)) or _last_meta_fetch_retryable.get(), exc=exc)
         return "failed", None, "Lead import failed. Check Page connection and permissions."
 
 
@@ -306,6 +307,9 @@ async def _sync_indiamart_for_tenant(tenant: Tenant) -> Tuple[int, int, str]:
 
     code = str(data.get("CODE", ""))
     if code not in ("200", "204"):
+        from app.services.support_service import capture
+        await capture(str(tenant.id), origin="integration", category="integration", event="indiamart_provider_rejected",
+                      module="settings", http_status=resp.status_code, error_code=code if code.isdigit() and len(code) <= 5 else None)
         message = f"IndiaMART returned {code or resp.status_code}: {str(data.get('MESSAGE') or '')[:200]}"
         await _save_sync_state(tenant, None, message)
         return 0, 0, message

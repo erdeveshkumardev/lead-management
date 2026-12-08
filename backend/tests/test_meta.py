@@ -545,3 +545,53 @@ async def test_concurrent_workspaces_cannot_claim_same_page(world, monkeypatch):
     assert sorted(r.status_code for r in results) == [200, 409]
     assert await pages().count_documents({"_id": "1001"}) == 1
     assert fake.calls.count(("POST", "1001/subscribed_apps")) == 1
+
+
+async def test_connected_page_pictures_are_private_cached_and_generation_scoped(world, monkeypatch):
+    from app.services import meta_pictures
+    FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    assert (await connect_page(world.admin_a, "1001")).status_code == 200
+    assert (await connect_page(world.admin_b, "1002")).status_code == 200
+    calls = []
+    image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR5kAAAAASUVORK5CYII="
+
+    async def fetch(pid, token):
+        calls.append((pid, token))
+        return image
+
+    monkeypatch.setattr(meta_pictures, "fetch_thumbnail", fetch)
+    path = "/api/v1/meta/pages/pictures"
+    first = await world.admin_a.post(path, json={"page_ids": ["1001", "1002"]})
+    assert first.status_code == 200, first.text
+    assert first.json() == {"images": {"1001": image}}
+    assert "PAGE-TOKEN" not in first.text
+    assert first.headers["cache-control"] == "private, no-store"
+    again = await world.admin_a.post(path, json={"page_ids": ["1001"]})
+    assert again.json() == first.json()
+    assert calls == [("1001", "PAGE-TOKEN-1")]
+    other = await world.admin_b.post(path, json={"page_ids": ["1001"]})
+    assert other.json() == {"images": {}}
+    assert calls == [("1001", "PAGE-TOKEN-1")]
+    assert (await connect_page(world.admin_a, "1001")).status_code == 200
+    refreshed = await world.admin_a.post(path, json={"page_ids": ["1001"]})
+    assert refreshed.json() == first.json()
+    assert calls == [("1001", "PAGE-TOKEN-1"), ("1001", "PAGE-TOKEN-1")]
+    assert (await world.admin_a.post(path, json={"page_ids": ["https://example.com"]})).status_code == 400
+    assert (await world.admin_a.post(path, json={"page_ids": ["1001"] * 13})).status_code == 422
+    assert (await world.staff_a.post(path, json={"page_ids": ["1001"]})).status_code == 403
+    assert (await world.admin_a.post("/api/v1/meta/disconnect?page_id=1001")).status_code == 200
+    assert (await world.admin_a.post(path, json={"page_ids": ["1001"]})).json() == {"images": {}}
+    await root_client.aclose()
+
+
+def test_page_picture_cdn_validation_and_raster_formats():
+    from app.services.meta_pictures import allowed_cdn_url, image_mime
+    assert allowed_cdn_url("https://scontent.example.fbcdn.net/v/t39.30808-1/picture.jpg?x=1")
+    for url in ("https://fbcdn.net.attacker.example/photo.jpg", "http://fbcdn.net/picture",
+                "https://user:pass@fbcdn.net/picture", "https://127.0.0.1/picture",
+                "https://fbcdn.net:8443/picture"):
+        assert not allowed_cdn_url(url)
+    assert image_mime(b"\xff\xd8\xfftest") == "image/jpeg"
+    assert image_mime(b"<svg onload='alert(1)'/>") is None

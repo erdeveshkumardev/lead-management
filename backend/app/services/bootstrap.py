@@ -37,6 +37,7 @@ INTEGRATION_PROVIDERS = ("indiamart", "facebook", "tradeindia", "justdial", "web
 async def ensure_indexes() -> None:
     db = get_db()
     specs = [
+        ("meta_page_picture_cache", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "meta_picture_ttl"}),
         ("support_issues", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "support_retention"}),
         ("support_issues", [("tenant_id", ASCENDING), ("last_seen_at", DESCENDING)], {"name": "support_company_recent"}),
         ("support_issues", [("tenant_id", ASCENDING), ("actor_id", ASCENDING), ("last_seen_at", DESCENDING)], {"name": "support_actor_recent"}),

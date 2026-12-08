@@ -814,6 +814,7 @@ export const api = {
 
   /** Company administrator: "Connect with Facebook". */
   getMetaStatus: () => request('/meta/status'),
+  getMetaPagePictures: (pageIds: string[], signal?: AbortSignal) => request('/meta/pages/pictures', { method: 'POST', body: { page_ids: pageIds }, signal }),
   checkMetaPage: (pageId: string) => request(`/meta/pages/${encodeURIComponent(pageId)}/check`, { method: 'POST' }),
   startMetaConnect: () => request('/meta/connect/start', { method: 'POST' }),
   selectMetaPage: (pageId: string) => request('/meta/connect/select', { method: 'POST', body: { page_id: pageId } }),

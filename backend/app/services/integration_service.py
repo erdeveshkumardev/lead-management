@@ -138,6 +138,9 @@ async def _record_meta_failure(raw, *, retryable):
                            if raw.retryable else None)
     raw.updated_at = datetime.utcnow()
     await raw.save()
+    from app.services.support_service import capture
+    await capture(raw.authorized_tenant_id, origin="integration", category="integration", severity="high" if not raw.retryable else "medium",
+                  event="meta_lead_import_failed", module="meta", resource_id=raw.page_id)
 
 
 async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_name=None,
@@ -295,6 +298,8 @@ async def _sync_indiamart_for_tenant(tenant: Tenant) -> Tuple[int, int, str]:
             resp = await client.get(settings.INDIAMART_PULL_URL, params=params)
         data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") or resp.text.startswith("{") else {}
     except Exception as exc:
+        from app.services.support_service import capture
+        await capture(str(tenant.id), origin="integration", category="integration", event="indiamart_sync_failed", module="settings", exc=exc)
         message = f"IndiaMART request failed: {type(exc).__name__}"
         await _save_sync_state(tenant, None, message)
         return 0, 0, message

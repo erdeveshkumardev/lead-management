@@ -55,7 +55,7 @@ def stack_frames(exc):
 
 async def capture(tenant_id, *, actor_id=None, actor_role=None, origin="backend", category="technical",
                   severity="medium", event="request_failure", module="other", route=None,
-                  method=None, http_status=None, request_id=None, exc=None, resource_id=None):
+                  method=None, http_status=None, request_id=None, exc=None, resource_id=None, error_code=None):
     """Best effort: grouped occurrence counts and last eight metadata-only samples."""
     if not isinstance(tenant_id, str) or not _ID.fullmatch(tenant_id):
         return
@@ -73,10 +73,11 @@ async def capture(tenant_id, *, actor_id=None, actor_role=None, origin="backend"
             actor = actor_id if isinstance(actor_id, str) and _ID.fullmatch(actor_id) else None
             module_name = module if module in MODULES else "other"
             signature = "|".join(str(v or "") for v in (tenant_id, actor, origin, event_code, module_name,
-                safe_route, http_status, error_type, frames[-1] if frames else None, resource_id, now.date()))
+                safe_route, http_status, error_code, error_type, frames[-1] if frames else None, resource_id, now.date()))
             issue_id = hashlib.sha256(signature.encode()).hexdigest()
             sample = {"at": now, "request_id": safe_symbol(request_id, None),
-                      "http_status": http_status, "exception_type": error_type, "frames": frames,
+                      "http_status": http_status, "error_code": safe_symbol(str(error_code), None) if error_code is not None else None,
+                      "exception_type": error_type, "frames": frames,
                       "resource_id": safe_symbol(resource_id, None)}
             await collection().update_one({"_id": issue_id}, {
                 "$setOnInsert": {"tenant_id": tenant_id, "actor_id": actor, "actor_role": safe_symbol(actor_role, None),
@@ -105,10 +106,12 @@ async def capture_request(request, status, exc=None):
     from app.core.request_context import get_request_id
     parts = route.split("/")
     module = next((part for part in parts if part in MODULES), "other")
+    detail = getattr(exc, "detail", None)
+    code = detail.get("code") if isinstance(detail, dict) else None
     await capture(ctx.tenant_id, actor_id=ctx.user_id, actor_role=ctx.role, category="technical" if status >= 500 else "functional",
                   severity="high" if status >= 500 else "medium", event="api_failure" if status >= 500 else "operation_rejected",
                   module=module, route=route, method=request.method, http_status=status,
-                  request_id=get_request_id(), exc=exc if status >= 500 else None)
+                  request_id=get_request_id(), exc=exc if status >= 500 else None, error_code=code)
 
 
 async def create_manual(ctx, title, description, category, severity, module):

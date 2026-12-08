@@ -23,10 +23,12 @@ _ROUTE = re.compile(r"^[A-Za-z0-9_/{}/-]{1,180}$")
 _SYMBOL = re.compile(r"^[A-Za-z0-9_.<>-]{1,100}$")
 # Best-effort protection for deliberately submitted human text; never use this as
 # a justification for collecting arbitrary request bodies or browser state.
-_SECRET = re.compile(r"(?i)\b(?:password|passwd|secret|access[_ -]?token|refresh[_ -]?token|api[_ -]?key|authorization|cookie)\s*[:=]\s*[^\s,;]+")
+_SECRET = re.compile(r"(?i)\b(?:password|passwd|secret|access[_ -]?token|refresh[_ -]?token|api[_ -]?key|authorization|cookie)\s*[:=]\s*[^\r\n]+")
 _EMAIL = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
 _PHONE = re.compile(r"(?<!\w)\+?\d[\d ()-]{7,}\d(?!\w)")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
+_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9_.~+/=-]+")
+_REQUEST_ID = re.compile(r"^(?:[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")
 _URL = re.compile(r"https?://[^\s]+", re.I)
 
 
@@ -36,7 +38,7 @@ def collection():
 
 def safe_text(value, limit=3000):
     text = str(value or "")[:limit * 2]
-    for pattern in (_SECRET, _JWT, _URL, _EMAIL, _PHONE):
+    for pattern in (_SECRET, _BEARER, _JWT, _URL, _EMAIL, _PHONE):
         text = pattern.sub("[redacted]", text)
     return "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)[:limit].strip()
 
@@ -68,15 +70,16 @@ async def capture(tenant_id, *, actor_id=None, actor_role=None, origin="backend"
             now = datetime.utcnow()
             safe_route = route if isinstance(route, str) and _ROUTE.fullmatch(route) else None
             error_type = safe_symbol(type(exc).__name__) if exc else None
+            code = safe_symbol(str(error_code), None) if error_code is not None else None
             frames = stack_frames(exc)
             event_code = safe_symbol(event)
             actor = actor_id if isinstance(actor_id, str) and _ID.fullmatch(actor_id) else None
             module_name = module if module in MODULES else "other"
             signature = "|".join(str(v or "") for v in (tenant_id, actor, origin, event_code, module_name,
-                safe_route, http_status, error_code, error_type, frames[-1] if frames else None, resource_id, now.date()))
+                safe_route, http_status, code, error_type, frames[-1] if frames else None, resource_id, now.date()))
             issue_id = hashlib.sha256(signature.encode()).hexdigest()
-            sample = {"at": now, "request_id": safe_symbol(request_id, None),
-                      "http_status": http_status, "error_code": safe_symbol(str(error_code), None) if error_code is not None else None,
+            sample = {"at": now, "request_id": request_id if isinstance(request_id, str) and _REQUEST_ID.fullmatch(request_id) else None,
+                      "http_status": http_status, "error_code": code,
                       "exception_type": error_type, "frames": frames,
                       "resource_id": safe_symbol(resource_id, None)}
             await collection().update_one({"_id": issue_id}, {

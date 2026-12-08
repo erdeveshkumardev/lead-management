@@ -365,6 +365,7 @@ const publishSession = (): void => {
 
 const clearSession = (): void => {
   accessToken = null;
+  supportPending = [];
   if (session !== null) {
     session = null;
     publishSession();
@@ -422,6 +423,43 @@ const rawFetch = (path: string, options: RequestOptions = {}): Promise<Response>
     cache: 'no-store',
     signal: options.signal,
   });
+};
+
+type SupportEvent = 'network_error' | 'invalid_response' | 'functional_failure' | 'browser_error' | 'unhandled_rejection' | 'render_error';
+const supportModules = ['leads', 'kanban', 'dashboard', 'invoices', 'products', 'settings', 'team', 'masters', 'meta', 'communication'];
+const supportModule = (path: string): string => {
+  const root = path.split('?')[0].split('/').filter(Boolean)[0] || '';
+  return supportModules.includes(root) ? root : root === 'tenants' ? 'settings' : root === 'analytics' ? 'dashboard' : 'other';
+};
+let supportPending: { actor: string; tenant: string; event: SupportEvent; module: string }[] = [];
+let supportSending = false;
+let supportLastAttempt = 0;
+const flushSupport = async () => {
+  if (supportSending || !session || session.user.role === 'super_admin' || !accessToken) return;
+  const actor = session.user.id;
+  const tenant = tenantId();
+  supportPending = supportPending.filter(e => e.actor === actor && e.tenant === tenant);
+  if (!supportPending.length || Date.now() - supportLastAttempt < 1500) return;
+  supportSending = true;
+  supportLastAttempt = Date.now();
+  const item = supportPending[0];
+  try {
+    const res = await rawFetch('/support/capture', { method: 'POST', body: { event: item.event, module: item.module } });
+    if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429)) {
+      supportPending = supportPending.filter(e => e !== item);
+    }
+  } catch { /* Keep the small in-memory queue until connectivity returns. */ }
+  finally { supportSending = false; }
+};
+export const reportSupportEvent = (event: SupportEvent, module = 'other') => {
+  if (!session || session.user.role === 'super_admin' || session.mustChangePassword || session.mfaEnrollmentRequired) return;
+  const actor = session.user.id;
+  const tenant = tenantId();
+  const normalized = supportModules.includes(module) ? module : 'other';
+  if (!supportPending.some(e => e.actor === actor && e.tenant === tenant && e.event === event && e.module === normalized)) {
+    supportPending = [...supportPending.slice(-19), { actor, tenant, event, module: normalized }];
+  }
+  void flushSupport();
 };
 
 const defaultMessage = (status: number): string => {
@@ -518,12 +556,20 @@ const send = async (path: string, options: RequestOptions = {}): Promise<Respons
 /** JSON request. Resolves with the parsed body, or with an ApiError object (it never throws). */
 const request = async <T = any>(path: string, options: RequestOptions = {}): Promise<T> => {
   const res = await send(path, options);
-  if (isApiError(res)) return res as unknown as T;
+  const track = !path.startsWith('/support/') && !path.startsWith('/auth/') && !options.signal?.aborted;
+  if (isApiError(res)) {
+    if (track && (res.http_status === 0 || res.http_status === 503)) reportSupportEvent('network_error', supportModule(path));
+    return res as unknown as T;
+  }
+  if (track && res.ok) void flushSupport();
   if (!res.ok) return (await toApiError(res)) as unknown as T;
   if (res.status === 204) return {} as T;
   try {
-    return (await res.json()) as T;
+    const body = await res.json();
+    if (track && ['error', 'failed', 'partial'].includes(body?.status)) reportSupportEvent('functional_failure', supportModule(path));
+    return body as T;
   } catch {
+    if (track) reportSupportEvent('invalid_response', supportModule(path));
     return {} as T;
   }
 };
@@ -600,6 +646,17 @@ const leadFilterParams = (f: LeadFilters) => ({
 // NOTE: several functions still accept a tenant id argument so existing screens keep compiling.
 // It is ignored on purpose - the server takes the company from the signed-in session.
 export const api = {
+  listSupportTickets: (params: Record<string, string | number | undefined>) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== '') query.set(key, String(value)); });
+    return request('/support/tickets?' + query.toString());
+  },
+  getSupportTicket: (id: string) => request('/support/tickets/' + encodeURIComponent(id)),
+  createSupportTicket: (data: {title: string; description: string; category: string; severity: string; module: string}) =>
+    request('/support/tickets', { method: 'POST', body: data }),
+  updateSupportTicket: (id: string, data: {status?: string; reply?: string}) =>
+    request('/support/tickets/' + encodeURIComponent(id), { method: 'PATCH', body: data }),
+
   // ---------------------------------------------------------------------------------------------
   // Authentication & session
   // ---------------------------------------------------------------------------------------------

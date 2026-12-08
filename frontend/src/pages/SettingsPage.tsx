@@ -1,3 +1,4 @@
+import { FacebookMark } from '../components/FacebookBrand';
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, apiMessage, can, CurrentUser, isApiError, API_BASE_URL } from '../services/api';
 import { CommunicationSettingsTab } from '../components/CommunicationSettingsTab';
@@ -447,7 +448,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, tenantI
     <div className="text-[11px] text-slate-400 italic bg-slate-50/60 p-3 rounded-xl border border-dashed border-slate-200">{text}</div>
   );
 
-  const cardHeader = (provider: Provider, badge: string, badgeClass: string, title: string, subtitle: string) => (
+  const cardHeader = (provider: Provider, badge: React.ReactNode, badgeClass: string, title: string, subtitle: string) => (
     <div className="flex items-center justify-between pb-3 border-b border-slate-100 gap-3">
       <div className="flex items-center gap-3">
         <div className={`h-9 w-9 rounded-xl font-extrabold flex items-center justify-center text-sm border ${badgeClass}`}>{badge}</div>
@@ -563,7 +564,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, tenantI
         <form onSubmit={handleSaveIntegrations} className="space-y-5 text-xs">
           {/* Meta / Facebook */}
           <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-sm space-y-4">
-            {cardHeader('facebook', 'FB', 'bg-blue-50 text-blue-600 border-blue-200', 'Meta / Facebook Lead Ads', 'Leads from Facebook and Instagram lead forms.')}
+            {cardHeader('facebook', <FacebookMark className="h-6 w-6" />, 'bg-blue-50 text-[#1877F2] border-blue-100', 'Meta / Facebook Lead Ads', 'Leads from Facebook and Instagram lead forms.')}
             <MetaConnectPanel onChanged={refreshFacebook} flash={flash} />
             {fb.is_enabled && fb.connected_via === 'oauth' ? (
               <p className="text-[11px] text-slate-500">Connected through Facebook sign-in: no App Secret or token is needed here.</p>

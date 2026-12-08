@@ -13,6 +13,7 @@ from app.api.v1.endpoints import (
     profile,
     settings_communication,
     super_admin,
+    support,
     team,
     tenants,
     webhooks,
@@ -35,3 +36,5 @@ api_router.include_router(settings_communication.router)
 api_router.include_router(audit.router)
 api_router.include_router(meta.router)
 api_router.include_router(events.router)
+
+api_router.include_router(support.router)

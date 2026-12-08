@@ -435,6 +435,10 @@ async def send_followup_whatsapp_alerts(tenant_id: Optional[str] = None, staff_u
                 outcome = await NotificationService.notify_staff_pending_followups(tenant, member, staff_leads)
             except Exception:
                 outcome = {"status": "error", "message": "Reminder could not be sent. Check the gateway settings."}
+        if outcome.get("status") == "error":
+            from app.services.support_service import capture
+            await capture(tid, actor_id=ctx.user_id, actor_role=ctx.role, origin="integration",
+                          category="integration", event="whatsapp_reminder_failed", module="communication")
         return {
             "staff_id": user_id, "staff_name": member.full_name, "phone": member.whatsapp_number or member.phone,
             "pending_count": len(staff_leads), "status": outcome.get("status"),

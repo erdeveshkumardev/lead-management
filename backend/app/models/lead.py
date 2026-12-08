@@ -40,6 +40,9 @@ class Lead(Document):
     source: str = "manual"  # "indiamart", "tradeindia", "facebook", "website", "manual"
     source_lead_id: Optional[str] = None  # External ID from IndiaMART / Meta
     
+    facebook_page_id: Optional[str] = None
+    facebook_page_name: Optional[str] = None  # captured at import time
+
     # Contact Details
     full_name: str
     phone: Indexed(str)  # Standardized e.g. "9876543210" for fast deduplication lookup

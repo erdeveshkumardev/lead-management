@@ -129,7 +129,7 @@ async def ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_n
         await claims.delete_one({"_id": key, "owner": owner})
 
 
-async def _record_meta_failure(raw, *, retryable):
+async def _record_meta_failure(raw, *, retryable, exc=None):
     raw.graph_fetch_status = "failed"
     raw.graph_fetch_error = "Lead import failed."
     raw.distribution_status = "failed"
@@ -138,6 +138,10 @@ async def _record_meta_failure(raw, *, retryable):
                            if raw.retryable else None)
     raw.updated_at = datetime.utcnow()
     await raw.save()
+    from app.services.support_service import capture
+    await capture(raw.authorized_tenant_id, origin="integration", category="integration", severity="high" if not raw.retryable else "medium",
+                  event="meta_lead_import_failed", module="meta", resource_id=raw.page_id, exc=exc,
+                  error_code=_last_meta_fetch_code.get())
 
 
 async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_name=None,
@@ -177,7 +181,10 @@ async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_
         lead_obj["page_id"] = raw.page_id
         lead_obj.setdefault("form_id", raw.form_id)
         lead_obj.setdefault("ad_id", raw.ad_id)
-        lead, is_dup = await process_and_save_lead(FacebookAdapter().parse_payload(lead_obj, tenant_id),
+        dto = FacebookAdapter().parse_payload(lead_obj, tenant_id)
+        dto.facebook_page_id = tenant.page_id
+        dto.facebook_page_name = tenant.page_name
+        lead, is_dup = await process_and_save_lead(dto,
             actor_id=actor_id, actor_name=actor_name or "Meta integration", auto_assign=auto_assign)
         await record_health(tenant, "healthy")
         raw.graph_fetch_status = "fetched"
@@ -194,7 +201,7 @@ async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_
         return ("duplicate" if is_dup else "created"), str(lead.id), "Lead imported into its authorized workspace."
     except Exception as exc:
         logger.warning("Meta import failed (tenant=%s)", tenant_id)
-        await _record_meta_failure(raw, retryable=isinstance(exc, (httpx.HTTPError, asyncio.TimeoutError)) or (isinstance(exc, HTTPException) and exc.status_code in (409, 429, 503)) or _last_meta_fetch_retryable.get())
+        await _record_meta_failure(raw, retryable=isinstance(exc, (httpx.HTTPError, asyncio.TimeoutError)) or (isinstance(exc, HTTPException) and exc.status_code in (409, 429, 503)) or _last_meta_fetch_retryable.get(), exc=exc)
         return "failed", None, "Lead import failed. Check Page connection and permissions."
 
 
@@ -220,12 +227,16 @@ async def process_meta_leadgen(tenant_id, page_access_token, event, *, raw_recor
         return
     if lead_obj.get("page_id") and str(lead_obj["page_id"]) != page_id:
         return
-    if not await meta_authorization.authorized_manual(tenant_id, page_id, page_access_token):
+    owner = await meta_authorization.authorized_manual(tenant_id, page_id, page_access_token)
+    if not owner:
         return
     lead_obj["page_id"] = page_id
     lead_obj.setdefault("form_id", event.get("form_id"))
     lead_obj.setdefault("ad_id", event.get("ad_id"))
-    await process_and_save_lead(FacebookAdapter().parse_payload(lead_obj, tenant_id))
+    dto = FacebookAdapter().parse_payload(lead_obj, tenant_id)
+    dto.facebook_page_id = page_id
+    dto.facebook_page_name = owner.integrations.facebook.page_name
+    await process_and_save_lead(dto)
 
 
 def _indiamart_time(dt: datetime) -> str:
@@ -288,12 +299,17 @@ async def _sync_indiamart_for_tenant(tenant: Tenant) -> Tuple[int, int, str]:
             resp = await client.get(settings.INDIAMART_PULL_URL, params=params)
         data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") or resp.text.startswith("{") else {}
     except Exception as exc:
+        from app.services.support_service import capture
+        await capture(str(tenant.id), origin="integration", category="integration", event="indiamart_sync_failed", module="settings", exc=exc)
         message = f"IndiaMART request failed: {type(exc).__name__}"
         await _save_sync_state(tenant, None, message)
         return 0, 0, message
 
     code = str(data.get("CODE", ""))
     if code not in ("200", "204"):
+        from app.services.support_service import capture
+        await capture(str(tenant.id), origin="integration", category="integration", event="indiamart_provider_rejected",
+                      module="settings", http_status=resp.status_code, error_code=code if code.isdigit() and len(code) <= 5 else None)
         message = f"IndiaMART returned {code or resp.status_code}: {str(data.get('MESSAGE') or '')[:200]}"
         await _save_sync_state(tenant, None, message)
         return 0, 0, message

@@ -1,3 +1,6 @@
+import { SupportCenter } from './pages/SupportCenter';
+import { WorkspaceErrorBoundary } from './components/WorkspaceErrorBoundary';
+import { reportSupportEvent } from './services/api';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { LoginPage } from './components/LoginPage';
@@ -42,8 +45,8 @@ const readResetToken = (): string | null => {
 const tabsFor = (session: SessionState | null): string[] => {
   const user = session?.user;
   if (!user) return [];
-  if (user.role === 'super_admin') return ['superadmin', 'global_masters', 'meta_platform', 'audit'];
-  const tabs = ['dashboard', 'kanban', 'leads', 'products'];
+  if (user.role === 'super_admin') return ['superadmin', 'global_masters', 'meta_platform', 'audit', 'support'];
+  const tabs = ['dashboard', 'kanban', 'leads', 'products', 'support'];
   if (can(user, 'billing_view')) tabs.push('invoices');
   if (can(user, 'team_manage')) tabs.push('team');
   if (can(user, 'settings_manage')) tabs.push('company_masters', 'settings');
@@ -73,6 +76,17 @@ export function App() {
   const canManageStages = can(currentUser, 'settings_manage') && !isSuperAdmin;
 
   const [currentTab, setCurrentTab] = useState<string>('kanban');
+  useEffect(() => {
+    if (!currentUser || isSuperAdmin || gated) return;
+    const onError = () => reportSupportEvent('browser_error', currentTab);
+    const onRejection = () => reportSupportEvent('unhandled_rejection', currentTab);
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, [currentUser?.id, isSuperAdmin, gated, currentTab]);
   const [focusIntegrationsTick, setFocusIntegrationsTick] = useState<number>(0);
   const [stages, setStages] = useState<PipelineStage[]>([]);
   const [kanbanData, setKanbanData] = useState<Record<string, Lead[]>>({});
@@ -430,6 +444,8 @@ export function App() {
         return { title: 'Product & Pricing Catalog', subtitle: 'Master items with GST tax rates and SKU management' };
       case 'settings':
         return { title: 'API Settings', subtitle: 'IndiaMART, Facebook, TradeIndia, Justdial API credentials, GST profile & bank ledger' };
+      case 'support':
+        return { title: 'Support Centre', subtitle: 'Issue reports, diagnostics and support conversations' };
       case 'audit':
         return isSuperAdmin
           ? { title: 'Platform Security & Audit Trail', subtitle: 'Sign-ins, administrative actions and blocked attempts across every company' }
@@ -684,7 +700,7 @@ export function App() {
                 <p className="text-xs max-w-sm">Finish the step shown on screen to open your workspace.</p>
               </div>
             ) : (
-              <>
+              <WorkspaceErrorBoundary key={currentTab} module={currentTab} onSupport={() => setCurrentTab('support')}>
                 {/* Compact menu title inside white workspace area (only for views without an inner page header) */}
                 {(currentTab === 'dashboard' || currentTab === 'meta_platform') && (
                   <div className="mb-4 pb-3 border-b border-slate-100">
@@ -700,6 +716,7 @@ export function App() {
                 {currentTab === 'global_masters' && isSuperAdmin && <GlobalMastersPortal />}
                 {currentTab === 'meta_platform' && isSuperAdmin && <MetaPlatformPortal />}
 
+                {currentTab === 'support' && <SupportCenter key={currentUser.id} platform={isSuperAdmin} />}
                 {/* Security & audit trail */}
                 {currentTab === 'audit' && allowedTabs.includes('audit') && <AuditLogPage platform={isSuperAdmin} />}
 
@@ -759,7 +776,7 @@ export function App() {
                 {currentTab === 'settings' && allowedTabs.includes('settings') && (
                   <SettingsPage currentUser={currentUser} tenantId={activeTenantId} focusIntegrationsTick={focusIntegrationsTick} />
                 )}
-              </>
+              </WorkspaceErrorBoundary>
             )}
           </div>
         </main>

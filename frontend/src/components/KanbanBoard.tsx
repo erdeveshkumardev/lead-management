@@ -1,3 +1,4 @@
+import { FacebookPageLabel } from './FacebookPageLabel';
 import React, { useState } from 'react';
 import { Lead, PipelineStage } from '../services/api';
 import { parseUtcDate } from '../utils/dateUtils';
@@ -584,6 +585,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
                           </div>
                         </div>
 
+                        <FacebookPageLabel lead={lead} />
                         {/* 2. Company & Product (Inline compact tag row) */}
                         {(lead.company_name || lead.product_inquired) && (
                           <div className="flex items-center gap-1.5 text-[11px] text-slate-600 mb-1.5 overflow-hidden">

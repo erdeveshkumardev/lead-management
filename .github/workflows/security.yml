@@ -99,7 +99,7 @@ jobs:
           python -m pip install --require-hashes -r requirements.lock
           python -m pip install -r requirements-dev.txt
       - name: Run integration contracts against isolated MongoDB
-        run: python -m pytest -q tests/test_scale_contract.py tests/test_meta.py tests/test_webhooks.py tests/test_leads.py
+        run: python -m pytest -q tests/test_scale_contract.py tests/test_meta.py tests/test_webhooks.py tests/test_leads.py tests/test_support.py
 
   frontend:
     name: Front end (build, dependencies)

@@ -134,9 +134,16 @@ async def _ingest(provider: str, tenant: Tenant, records) -> Dict[str, Any]:
             if exc.status_code in (409, 429, 503):
                 raise HTTPException(status_code=503, detail="Lead ingestion is busy. Please retry.", headers={"Retry-After": "2"})
             raise
-        except Exception:
+        except Exception as exc:
             rejected += 1
-            logger.exception("Failed to ingest %s lead for tenant %s", provider, tenant.id)
+            from app.services.support_service import capture
+            await capture(str(tenant.id), origin="integration", category="integration", severity="high",
+                          event=f"{provider}_ingest_failed", module="leads", exc=exc)
+            logger.warning("Failed to ingest %s lead for tenant %s (%s)", provider, tenant.id, type(exc).__name__)
+    if rejected:
+        from app.services.support_service import capture
+        await capture(str(tenant.id), origin="integration", category="functional",
+                      event=f"{provider}_records_rejected", module="leads")
     if not created and not duplicates:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="No valid lead found in payload (a phone number or e-mail address is required).")

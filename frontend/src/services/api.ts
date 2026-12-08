@@ -146,6 +146,9 @@ export interface Lead {
   tenant_id: string;
   source: string;
   source_lead_id?: string;
+  facebook_page_id?: string;
+  facebook_page_name?: string;
+  facebook_page_name_current?: boolean;
   full_name: string;
   phone: string;
   email?: string;

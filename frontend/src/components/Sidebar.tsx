@@ -16,6 +16,7 @@ import {
   Link2,
   Sliders,
   ShieldCheck,
+  Headphones,
   X
 } from 'lucide-react';
 
@@ -42,6 +43,7 @@ const NAV_ITEMS = [
   { id: 'invoices', label: 'Invoices & Bills', icon: Receipt },
   { id: 'team', label: 'Users & Permissions', icon: UserPlus },
   { id: 'settings', label: 'API Settings', icon: Settings },
+  { id: 'support', label: 'Support Centre', icon: Headphones },
   { id: 'audit', label: 'Security & Audit Log', icon: ShieldCheck },
   { id: 'products', label: 'Products Master', icon: Package },
   { id: 'company_masters', label: 'CRM Masters', icon: Sliders },

@@ -130,7 +130,9 @@ def public_page(row, enabled=True):
     status = "paused" if not enabled else ("reconnect_required" if health == "reconnect_required" else "connected")
     return {"page_id": row["_id"], "page_name": row["name"], "connected_at": row.get("connected_at"),
             "account_id": row.get("account_id"), "account_name": row.get("account_name"), "status": status,
-            "health": health, "health_checked_at": row.get("health_checked_at")}
+            "health": health, "health_checked_at": row.get("health_checked_at"),
+            "form_mode": row.get("form_mode", "legacy"), "selected_form_count": len(row.get("selected_forms", [])),
+            "auto_reconcile": bool(row.get("auto_reconcile")), "last_history_sync_at": row.get("last_history_sync_at")}
 
 
 async def sync_projection(tenant):
@@ -188,7 +190,7 @@ async def _connect(tenant, page, actor_id):
     else:
         try:
             await pages().insert_one({"_id": pid, "tenant_id": tid, "name": page["name"],
-                                      "state": "connecting", "operation": operation})
+                                      "state": "connecting", "operation": operation, "form_mode": "pending"})
         except DuplicateKeyError:
             raise conflict()
     try:

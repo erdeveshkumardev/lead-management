@@ -726,7 +726,6 @@ export function App() {
                     stages={stages}
                     onLeadClick={(lead) => setSelectedLeadForDetail(lead)}
                     onConvertToBill={(lead) => setSelectedLeadForBill(lead)}
-                    onMoveStage={handleMoveStage}
                   />
                 )}
 

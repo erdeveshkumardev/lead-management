@@ -40,7 +40,6 @@ interface LeadsPageProps {
   stages?: PipelineStage[];
   onLeadClick: (lead: Lead) => void;
   onConvertToBill: (lead: Lead) => void;
-  onMoveStage?: (leadId: string, currentStage: string, nextStage: string) => void;
 }
 
 const PAGE_SIZE = 100;
@@ -59,7 +58,6 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
   stages,
   onLeadClick,
   onConvertToBill,
-  onMoveStage
 }) => {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [quickDetailsId, setQuickDetailsId] = useState<string | null>(null);
@@ -398,25 +396,6 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
     loadLeads();
   };
 
-  const handleStageChange = async (leadId: string, currentStage: string, nextStage: string) => {
-    // Optimistic update; the list is reloaded if the server refuses
-    setLeads((prev) =>
-      prev.map((l) => (l._id === leadId || l.id === leadId ? { ...l, stage: nextStage, next_follow_up: null } : l))
-    );
-    if (onMoveStage) {
-      onMoveStage(leadId, currentStage, nextStage);
-      window.setTimeout(loadFollowUpSummary, 800);
-      return;
-    }
-    const res = await api.updateLeadStage(leadId, nextStage);
-    if (isApiError(res)) {
-      setNotice({ type: 'error', text: apiMessage(res, 'The stage could not be changed.') });
-      loadLeads();
-      return;
-    }
-    loadFollowUpSummary();
-  };
-
   const getSourceBadge = (source: string) => {
     switch (source?.toLowerCase()) {
       case 'indiamart':
@@ -460,28 +439,17 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
   };
 
   const getStageBadge = (stage: string) => {
-    switch (stage?.toUpperCase()) {
-      case 'NEW':
-        return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">New Inquiry</span>;
-      case 'CONTACTED':
-        return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">Contacted</span>;
-      case 'DEMO_SCHEDULED':
-        return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">Demo Sent</span>;
-      case 'PROPOSAL_SENT':
-        return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">Proposal Sent</span>;
-      case 'NEGOTIATION':
-        return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-orange-50 text-orange-800 border border-orange-200">Negotiation</span>;
-      case 'WON':
-        return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Won (Invoiced)</span>;
-      case 'LOST':
-        return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-300">Lost</span>;
-      default:
-        return (
-          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
-            {stageOptions.find((st) => st.id === stage)?.label || stage}
-          </span>
-        );
-    }
+    const colors: Record<string, string> = {
+      NEW: 'bg-blue-50 text-blue-700 border-blue-200',
+      CONTACTED: 'bg-amber-50 text-amber-800 border-amber-200',
+      DEMO_SCHEDULED: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+      PROPOSAL_SENT: 'bg-purple-50 text-purple-700 border-purple-200',
+      NEGOTIATION: 'bg-orange-50 text-orange-800 border-orange-200',
+      WON: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      LOST: 'bg-slate-100 text-slate-700 border-slate-300',
+    };
+    const label = stageOptions.find((st) => st.id === stage)?.label || stage || 'Unknown';
+    return <span className={`inline-flex whitespace-nowrap text-[10px] font-bold px-2 py-1 rounded-full border ${colors[stage?.toUpperCase()] || 'bg-slate-100 text-slate-700 border-slate-200'}`}>{label}</span>;
   };
 
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -941,15 +909,11 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                   <th className="p-3.5">Phone & Email</th>
                   <th scope="col" className="p-3.5 whitespace-nowrap">Lead Details</th>
                   <th className="p-3.5">Lead Source</th>
-                  <th className="p-3.5 whitespace-nowrap">Enquiry Date (IST)</th>
-                  <th className="p-3.5 whitespace-nowrap">Created Date (IST)</th>
                   <th className="p-3.5">Category (Hot/Cold)</th>
                   <th className="p-3.5">Assigned Staff</th>
                   <th className="p-3.5">Next Follow-up</th>
-                  <th className="p-3.5">Pipeline Status</th>
-                  <th className="p-3.5">Product Inquired</th>
-                  <th className="p-3.5 text-right">Deal Value</th>
-                  <th className="p-3.5 text-center">Billed?</th>
+                  <th className="p-3.5">Status</th>
+                  <th className="p-3.5 whitespace-nowrap">Product Details</th>
                   <th className="p-3.5 text-right">Actions</th>
                 </tr>
               </thead>
@@ -995,16 +959,18 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                         >
                           <FileText className="h-3.5 w-3.5" aria-hidden="true" /> View Details
                         </button>
+                        <div className="mt-1.5 text-[10px] text-slate-500">Created</div>
+                        <div className="text-[10px] whitespace-nowrap text-slate-700">{formatFullIndianTimestamp(l.created_at)}</div>
                       </td>
 
                       {/* Source */}
                       <td className="p-3.5">
                         {getSourceBadge(l.source)}
-                        <FacebookPageLabel lead={l} />
+                        <FacebookPageLabel lead={l} showSubmitted={false} />
+                        <div className="mt-1.5 text-[10px] text-slate-500">Enquiry</div>
+                        <div className="text-[10px] whitespace-nowrap text-slate-700">{formatFullIndianTimestamp(getEnquiryTimestamp(l))}</div>
                       </td>
 
-                      <td className="p-3.5 whitespace-nowrap text-slate-700">{formatFullIndianTimestamp(getEnquiryTimestamp(l))}</td>
-                      <td className="p-3.5 whitespace-nowrap text-slate-700">{formatFullIndianTimestamp(l.created_at)}</td>
                       {/* Category is changed in the lead activity popup only. */}
                       <td className="p-3.5">
                         <button type="button" onClick={(e) => { e.stopPropagation(); onLeadClick(l); }} title="Open lead popup to view or change category" className="rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500">{getCategoryBadge(l.category)}</button>
@@ -1088,50 +1054,22 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                         )}
                       </td>
 
-                      {/* Pipeline Status (Stage) with Quick Dropdown */}
-                      <td className="p-3.5" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center gap-1.5">
-                          {getStageBadge(l.stage)}
-                          <select
-                            value={l.stage}
-                            disabled={!canEdit}
-                            onChange={(e) => handleStageChange(leadId, l.stage, e.target.value)}
-                            className="text-[10px] font-medium bg-slate-50 hover:bg-slate-100 text-slate-600 rounded px-1.5 py-0.5 border border-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer max-w-[100px] truncate"
-                            title="Update Pipeline Stage"
-                          >
-                            {!stageOptions.some((st) => st.id === l.stage) && <option value={l.stage}>{l.stage}</option>}
-                            {stageOptions.map((st) => (
-                              <option key={st.id} value={st.id}>{st.label}</option>
-                            ))}
-                          </select>
+                      {/* View status; all status changes happen in the lead popup. */}
+                      <td className="p-3.5">
+                        <button type="button" onClick={(e) => { e.stopPropagation(); onLeadClick(l); }} title="Open lead popup to view or change status" className="whitespace-nowrap rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500">{getStageBadge(l.stage)}</button>
+                      </td>
+
+                      {/* Product, deal amount and billing state in one compact column. */}
+                      <td className="p-3.5">
+                        <div className="max-w-[180px] break-words font-semibold text-slate-800">{l.product_inquired || 'Not specified'}</div>
+                        <div className="mt-1 text-[11px] font-semibold text-slate-700">{l.deal_value > 0 ? `₹${Number(l.deal_value).toLocaleString('en-IN')}` : 'Deal value: Open'}</div>
+                        <div className="mt-1">
+                          {l.conversion_info?.is_converted ? (
+                            <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">{l.conversion_info.invoice_number || 'Invoiced'}</span>
+                          ) : (
+                            <span className="text-[10px] font-medium text-slate-500">Not billed</span>
+                          )}
                         </div>
-                      </td>
-
-                      {/* Product Inquired */}
-                      <td className="p-3.5 text-slate-700 font-medium">
-                        {l.product_inquired ? (
-                          <span className="bg-slate-100 px-2 py-0.5 rounded text-[11px] font-semibold text-slate-700">
-                            {l.product_inquired}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">-</span>
-                        )}
-                      </td>
-
-                      {/* Deal Value */}
-                      <td className="p-3.5 text-right font-extrabold text-emerald-600">
-                        {l.deal_value > 0 ? `₹${Number(l.deal_value).toLocaleString('en-IN')}` : <span className="text-slate-400 font-normal">Open</span>}
-                      </td>
-
-                      {/* Billed? */}
-                      <td className="p-3.5 text-center">
-                        {l.conversion_info?.is_converted ? (
-                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                            {l.conversion_info.invoice_number || 'Invoiced'}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-slate-400 font-medium">Pending</span>
-                        )}
                       </td>
 
                       {/* Actions */}
@@ -1144,12 +1082,6 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                             Convert to Bill
                           </button>
                         )}
-                        <button
-                          onClick={() => onLeadClick(l)}
-                          className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:bg-slate-100 transition-colors"
-                        >
-                          Activity
-                        </button>
                         {canDelete && (
                           <button
                             onClick={() => setLeadToDelete(l)}

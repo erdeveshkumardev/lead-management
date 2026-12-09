@@ -818,7 +818,7 @@ export const api = {
   /** Company administrator: "Connect with Facebook". */
   getMetaStatus: () => request('/meta/status'),
   getMetaForms: (id: string) => request('/meta/pages/' + encodeURIComponent(id) + '/forms'),
-  saveMetaForms: (id: string, data: {form_ids: string[]; history_range: string; auto_reconcile: boolean}) =>
+  saveMetaForms: (id: string, data: {form_ids: string[]; history_range: string; auto_reconcile: boolean; mappings?: Record<string, {product_id?: string|null; assignee_id?: string|null; fields?: Record<string,string>}>}) =>
     request('/meta/pages/' + encodeURIComponent(id) + '/forms', {method:'PUT', body:data}),
   startMetaHistory: (id: string, period: string, formId?: string) =>
     request('/meta/pages/' + encodeURIComponent(id) + '/history', {method:'POST', body:{period, form_id:formId}}),

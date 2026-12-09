@@ -46,6 +46,7 @@ class Lead(Document):
     facebook_form_id: Optional[str] = None
     facebook_form_name: Optional[str] = None
     facebook_submitted_at: Optional[datetime] = None
+    enquiry_at: Optional[datetime] = None  # original provider enquiry time, in UTC
 
     # Contact Details
     full_name: str

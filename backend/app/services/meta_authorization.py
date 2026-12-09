@@ -18,6 +18,10 @@ class AuthorizedPage:
     generation: str
     connected_at: Optional[datetime]
     page_name: Optional[str] = None
+    form_mode: str = 'legacy'
+    selected_forms: Optional[list] = None
+    form_revision: Optional[str] = None
+    form_enabled_at: Optional[datetime] = None
 
     @property
     def id(self):
@@ -31,7 +35,8 @@ class AuthorizedPage:
 def connection_version(owner):
     if isinstance(owner, AuthorizedPage):
         epoch = owner.tenant.integrations.facebook.meta_epoch
-        return hashlib.sha256(f"{owner.generation}:{epoch}".encode()).hexdigest() if epoch else owner.generation
+        base = hashlib.sha256(f"{owner.generation}:{epoch}".encode()).hexdigest() if epoch else owner.generation
+        return hashlib.sha256(f'{base}:{owner.form_revision}'.encode()).hexdigest() if owner.form_revision else base
     # Legacy backfill: preserve the existing generation so authorized retries survive migration.
     fb = owner.integrations.facebook
     return fb.connection_id or hashlib.sha256(
@@ -62,14 +67,36 @@ async def authorized_page(page_id):
                               "integrations.facebook.connected_via": {"$in": ["oauth", "manual"]},
                               "_id": {"$ne": tenant.id}}):
         return None
-    return AuthorizedPage(tenant, page_id, row["token"], row["generation"], row.get("connected_at"), row.get("name"))
+    return AuthorizedPage(tenant, page_id, row["token"], row["generation"], row.get("connected_at"), row.get("name"), row.get("form_mode", "legacy"),
+                          row.get("selected_forms"), row.get("form_revision"), row.get("form_enabled_at"))
 
 
-def event_after_connection(owner, event_time):
+def form_allowed(owner, form_id):
+    if owner.form_mode == "legacy":
+        return True
+    return owner.form_mode == "selected" and any(f["id"] == str(form_id or "") for f in (owner.selected_forms or []))
+
+
+def form_name(owner, form_id):
+    return next((f["name"] for f in (owner.selected_forms or []) if f["id"] == str(form_id or "")), None)
+
+
+def form_enabled_since(owner, form_id):
+    record = next((f for f in (owner.selected_forms or []) if f["id"] == str(form_id or "")), {})
+    return record.get("enabled_at") or owner.form_enabled_at
+
+
+def event_after_connection(owner, event_time, form_id=None):
     """Reject notifications created before the Page connection or workspace reactivation."""
     if isinstance(owner, AuthorizedPage):
         connected = owner.connected_at
         epoch_at = owner.tenant.integrations.facebook.meta_epoch_at
+        enabled_at = form_enabled_since(owner, form_id) if owner.form_mode == "selected" else None
+        if enabled_at:
+            if enabled_at.tzinfo is None:
+                enabled_at = enabled_at.replace(tzinfo=timezone.utc)
+            if epoch_at is None or enabled_at.timestamp() > (epoch_at if epoch_at.tzinfo else epoch_at.replace(tzinfo=timezone.utc)).timestamp():
+                epoch_at = enabled_at
     else:
         connected = owner.integrations.facebook.last_sync_at
         epoch_at = None
@@ -97,7 +124,8 @@ async def authorized_raw(raw, tenant_id=None):
     if tenant_id is not None and str(owner.id) != str(tenant_id):
         return None
     return owner if (connection_version(owner) == raw.connection_version
-                     and event_after_connection(owner, raw.event_time)) else None
+                     and form_allowed(owner, raw.form_id)
+                     and event_after_connection(owner, raw.event_time, raw.form_id)) else None
 
 
 async def authorized_manual(tenant_id, page_id, token):

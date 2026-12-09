@@ -362,7 +362,8 @@ async def meta_platform_webhook(request: Request, background_tasks: BackgroundTa
         tenant = await _tenant_for_meta_page(page_id) if (field == "leadgen"
             and event.get("standard_entry") and event.get("entry_id") == page_id
             and leadgen_id.isdigit()) else None
-        if tenant and not meta_authorization.event_after_connection(tenant, event.get("event_time")):
+        if tenant and (not meta_authorization.form_allowed(tenant, value.get("form_id"))
+                       or not meta_authorization.event_after_connection(tenant, event.get("event_time"), value.get("form_id"))):
             tenant = None
         page_token = decrypt_str(tenant.encrypted_token) if tenant else None
         can_fetch_graph = field == "leadgen" and bool(leadgen_id) and bool(page_token)

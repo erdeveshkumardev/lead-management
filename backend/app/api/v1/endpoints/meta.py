@@ -9,12 +9,13 @@ Meta (Facebook / Instagram) Lead Ads.
 
 Shared integration diagnostics expose delivery metadata only; Page tokens and lead payloads are not exposed.
 """
+import asyncio
 import logging
 from uuid import uuid4
 from pymongo.errors import DuplicateKeyError
 import re
 from datetime import datetime, timedelta
-from typing import Any, Dict, Optional, List
+from typing import Any, Dict, Optional, List, Literal
 from urllib.parse import urlencode
 
 import jwt
@@ -34,6 +35,7 @@ from app.models.tenant import Tenant, generate_verify_token
 from app.models.user import User
 from app.services import meta_service, meta_page_registry
 from app.services.meta_service import MetaError
+from app.services.meta_form_mapping import FormMapping
 
 logger = logging.getLogger("app.meta")
 router = APIRouter(prefix="/meta", tags=["Meta (Facebook) Lead Ads"])
@@ -426,3 +428,124 @@ async def page_pictures(payload: PagePicturesRequest, response: Response,
     if not await rate_limiter.hit(f"meta-pictures:{tenant.id}", 20, 60):
         return {"images": {}}
     return {"images": await thumbnails(str(tenant.id), payload.page_ids)}
+
+
+class FormSelectionRequest(BaseModel):
+    form_ids: List[str] = Field(min_length=1, max_length=10000)
+    history_range: Literal["0", "7", "30", "60", "90", "all"] = "0"
+    auto_reconcile: bool = True
+    mappings: Optional[Dict[str, FormMapping]] = Field(default=None, max_length=10000)
+
+
+class HistoryRequest(BaseModel):
+    period: Literal["7", "30", "60", "90", "all"] = "all"
+    form_id: Optional[str] = None
+
+
+async def _load_forms(owner):
+    from app.services import meta_history
+    try:
+        return await asyncio.wait_for(meta_history.graph_forms(owner), timeout=45)
+    except (MetaError, ValueError, asyncio.TimeoutError):
+        raise HTTPException(502, "Could not load Facebook Forms. Check Page access and Leads Access permissions, then retry.")
+
+
+@router.get("/pages/{page_id}/forms")
+async def page_forms(page_id: str, ctx: AuthContext = Depends(company_settings)):
+    from app.services import meta_history, meta_authorization, meta_form_mapping
+    tenant = await _company_tenant(ctx)
+    tid = str(tenant.id)
+    owner = await meta_history.owned(tid, page_id)
+    await rate_limiter.enforce(f"metaforms:{tid}:{page_id}", 12, 60)
+    forms = await _load_forms(owner)
+    current = await meta_history.owned(tid, page_id)
+    if meta_authorization.connection_version(current) != meta_authorization.connection_version(owner):
+        raise HTTPException(409, "Connection changed. Refresh Forms and try again.")
+    row = await meta_page_registry.pages().find_one({"_id": page_id, "tenant_id": tid})
+    return {"forms": forms, "selected_ids": [f["id"] for f in current.selected_forms or []],
+            "form_mode": current.form_mode, "auto_reconcile": bool(row.get("auto_reconcile")),
+            "jobs": await meta_history.history(tid, page_id),
+            "mappings": {f["id"]: f.get("mapping", {}) for f in current.selected_forms or []},
+            "mapping_options": await meta_form_mapping.options(tid), "can_assign": ctx.has("leads_assign")}
+
+
+@router.put("/pages/{page_id}/forms")
+async def save_page_forms(page_id: str, payload: FormSelectionRequest, ctx: AuthContext = Depends(company_settings)):
+    from app.services import meta_history, meta_authorization, meta_form_mapping
+    tenant = await _company_tenant(ctx)
+    tid = str(tenant.id)
+    ids = list(dict.fromkeys(payload.form_ids))
+    if not ids or any(not meta_history.numeric(fid) for fid in ids):
+        raise HTTPException(400, "Select at least one valid Facebook Form.")
+    await rate_limiter.enforce(f"metaformsave:{tid}:{page_id}", 8, 60)
+    owner = await meta_history.owned(tid, page_id)
+    catalog = {f["id"]: f for f in await _load_forms(owner)}
+    if any(fid not in catalog for fid in ids):
+        raise HTTPException(400, "A selected Form is not accessible from this Facebook Page. Refresh the Form list.")
+    async with meta_page_registry.tenant_operation(tid):
+        async with meta_page_registry.page_operation(page_id):
+            current = await meta_history.owned(tid, page_id)
+            if meta_authorization.connection_version(current) != meta_authorization.connection_version(owner):
+                raise HTTPException(409, "Connection changed. Refresh Forms and try again.")
+            now = datetime.utcnow()
+            old = {f["id"]: f for f in current.selected_forms or []}
+            supplied = payload.mappings or {}
+            if any(fid not in ids for fid in supplied):
+                raise HTTPException(400, "Configure mappings only for selected Forms.")
+            selected = []
+            for fid in ids:
+                record = {key: catalog[fid][key] for key in ("id", "name", "status")}
+                prior = old.get(fid, {})
+                record["enabled_at"] = prior.get("enabled_at") or (current.form_enabled_at if fid in old else None) or now
+                if fid in supplied:
+                    record["mapping"] = await meta_form_mapping.validate(tid, supplied[fid], catalog[fid]["questions"], ctx.has("leads_assign"))
+                elif prior.get("mapping"):
+                    record["mapping"] = prior["mapping"]
+                selected.append(record)
+            changed = (current.form_mode != "selected" or set(ids) != set(old)
+                       or any(f.get("mapping", {}) != old.get(f["id"], {}).get("mapping", {}) for f in selected))
+            active = await meta_history.jobs().find_one({"active_key": f"{tid}:{page_id}"})
+            if active and not changed and payload.history_range != "0":
+                raise HTTPException(409, "A lead sync is already running for this Page.")
+            values = {"form_mode": "selected", "selected_forms": selected,
+                      "auto_reconcile": payload.auto_reconcile, "next_history_sync_at": now + timedelta(hours=6)}
+            if changed:
+                values.update({"form_revision": uuid4().hex, "form_enabled_at": current.form_enabled_at or now})
+            await meta_page_registry.pages().update_one({"_id": page_id, "tenant_id": tid,
+                "generation": current.generation, "state": "connected"}, {"$set": values})
+            current = await meta_history.owned(tid, page_id)
+            if changed:
+                await meta_history.jobs().update_many({"active_key": f"{tid}:{page_id}",
+                    "version": {"$ne": meta_authorization.connection_version(current)}},
+                    {"$set": {"status": "cancelled", "error": "Form selection changed.", "finished_at": now,
+                              "expires_at": now + timedelta(days=30)}, "$unset": {"active_key": "", "lease": ""}})
+            job = await meta_history.enqueue(current, payload.history_range, ctx.user_id) if payload.history_range != "0" else None
+    await audit("meta.forms_configured", ctx=ctx, entity_type="tenant", entity_id=tid,
+                details={"page_id": page_id, "selected_count": len(ids), "history_range": payload.history_range})
+    return {"status": "success", "selected_ids": ids, "job": job}
+
+
+@router.post("/pages/{page_id}/history", status_code=202)
+async def start_history(page_id: str, payload: HistoryRequest, ctx: AuthContext = Depends(company_settings)):
+    from app.services import meta_history
+    tenant = await _company_tenant(ctx)
+    tid = str(tenant.id)
+    await rate_limiter.enforce(f"metahistory:{tid}:{page_id}", 6, 300)
+    async with meta_page_registry.tenant_operation(tid):
+        async with meta_page_registry.page_operation(page_id):
+            owner = await meta_history.owned(tid, page_id)
+            job = await meta_history.enqueue(owner, payload.period, ctx.user_id, form_id=payload.form_id)
+    await audit("meta.history_requested", ctx=ctx, entity_type="tenant", entity_id=tid,
+                details={"page_id": page_id, "range": payload.period, "form_id": payload.form_id})
+    return {"status": "success", "job": job}
+
+
+@router.get("/pages/{page_id}/history")
+async def page_history(page_id: str, ctx: AuthContext = Depends(company_settings)):
+    from app.services import meta_history
+    tenant = await _company_tenant(ctx)
+    tid = str(tenant.id)
+    # Permit viewing previous runs of a paused connection, but not another workspace.
+    if not await meta_page_registry.pages().find_one({"_id": page_id, "tenant_id": tid}):
+        raise HTTPException(404, "Facebook Page not found in this workspace.")
+    return {"jobs": await meta_history.history(tid, page_id)}

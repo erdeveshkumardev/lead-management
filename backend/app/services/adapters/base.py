@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from datetime import datetime
 from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
@@ -29,6 +30,9 @@ class StandardLeadDTO(BaseModel):
     source_lead_id: Optional[str] = None
     facebook_page_id: Optional[str] = None
     facebook_page_name: Optional[str] = None
+    facebook_form_id: Optional[str] = None
+    facebook_form_name: Optional[str] = None
+    facebook_submitted_at: Optional[datetime] = None
 
     full_name: str
     phone: str = ""

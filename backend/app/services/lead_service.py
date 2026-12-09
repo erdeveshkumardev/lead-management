@@ -240,7 +240,9 @@ async def _process_and_save_lead(
                 performed_by_name=actor_name or "Ingestion Worker",
                 metadata={"raw_source": dto.source, "source_lead_id": dto.source_lead_id,
                           "payload": cap_json_size(raw_payload, 4000),
-                          "facebook_page_id": dto.facebook_page_id, "facebook_page_name": dto.facebook_page_name},
+                          "facebook_page_id": dto.facebook_page_id, "facebook_page_name": dto.facebook_page_name,
+                           "facebook_form_id": dto.facebook_form_id, "facebook_form_name": dto.facebook_form_name,
+                           "facebook_submitted_at": dto.facebook_submitted_at},
             ))
             if dto.product_inquired and not lead.product_inquired:
                 lead.product_inquired = clean_text(dto.product_inquired, 300)
@@ -267,6 +269,9 @@ async def _process_and_save_lead(
         source_lead_id=clean_text(dto.source_lead_id, 120),
         facebook_page_id=clean_text(dto.facebook_page_id, 40),
         facebook_page_name=clean_text(dto.facebook_page_name, 150),
+        facebook_form_id=clean_text(dto.facebook_form_id, 40),
+        facebook_form_name=clean_text(dto.facebook_form_name, 150),
+        facebook_submitted_at=dto.facebook_submitted_at,
         full_name=clean_text(dto.full_name, 200) or "Unknown",
         phone=phone,
         email=email,

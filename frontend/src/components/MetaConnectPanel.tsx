@@ -1,14 +1,15 @@
+import { MetaFormManager } from './MetaFormManager';
 import { FacebookMark, FacebookPageAvatar } from './FacebookBrand';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, apiMessage, isApiError } from '../services/api';
-import { AlertCircle, CheckCircle2, RefreshCw, Lock, Search, Plus, Unlink, ChevronDown, ShieldCheck, UserRound, Layers3, ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react';
+import { AlertCircle, CheckCircle2, RefreshCw, Lock, Search, Plus, Unlink, ChevronDown, ShieldCheck, UserRound, Layers3, ChevronLeft, ChevronRight, ExternalLink, FileText } from 'lucide-react';
 
 interface MetaConnectPanelProps {
   onChanged: () => void | Promise<void>;
   flash: (type: 'success' | 'error', text: string) => void;
 }
 type PendingPage = { id: string; name: string; availability?: 'available' | 'connected' | 'unavailable' };
-type ConnectedPage = { page_id: string; page_name: string; account_id?: string; account_name?: string; connected_at?: string; status: string; health?: string; health_checked_at?: string };
+type ConnectedPage = { page_id: string; page_name: string; account_id?: string; account_name?: string; connected_at?: string; status: string; health?: string; health_checked_at?: string; form_mode?: string; selected_form_count?: number; last_history_sync_at?: string };
 type Result = { page_id: string; page_name: string; status: string; message?: string };
 type MetaStatus = { platform_ready: boolean; connected_pages?: ConnectedPage[]; unfinished_pages?: {page_id: string; page_name: string; state: string}[]; pending_pages?: PendingPage[]; is_enabled: boolean };
 const MAX_SELECTION = 10;
@@ -33,6 +34,7 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
   const [search, setSearch] = useState('');
   const [connectedSearch, setConnectedSearch] = useState('');
   const [cardPage, setCardPage] = useState(0);
+  const [formPage, setFormPage] = useState<string | null>(null);
   const [pictures, setPictures] = useState<Record<string, string>>({});
   const [hidePicker, setHidePicker] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
@@ -108,6 +110,8 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
         setChosen(rows.filter(row => row.status !== 'connected').map(row => row.page_id));
         flash(res.status === 'partial' ? 'error' : 'success', res.message || 'Facebook Pages updated.');
         await onChanged();
+        const next = (res.connected_pages || []).find((p: ConnectedPage) => p.form_mode === 'pending');
+        if (next) setFormPage(next.page_id);
       }
       await load();
     } catch {
@@ -224,6 +228,7 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
                 </div>
                 <span title={page.health_checked_at ? `Last health check: ${new Date(page.health_checked_at).toLocaleString()}` : "Access has not been checked yet"} className={'flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold ' + (page.status === 'reconnect_required' ? 'bg-rose-50 text-rose-700' : page.status === 'paused' || page.health === 'temporary_error' ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700')}><CheckCircle2 className="h-3 w-3" />{page.status === 'reconnect_required' ? 'Reconnect required' : page.status === 'paused' ? 'Paused' : page.health === 'temporary_error' ? 'Temporary error' : 'Connected'}</span>
               </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-100 bg-blue-50/60 p-2.5"><div className="min-w-0"><p className="text-xs font-bold text-blue-900">{page.form_mode==='pending'?'Form setup required':page.form_mode==='selected'?(page.selected_form_count || 0)+' selected Forms':'All Forms · legacy sync'}</p><p className="mt-1 text-[10px] text-slate-500">{page.last_history_sync_at?'Last sync: '+dateLabel(page.last_history_sync_at):'Historical sync not completed yet'}</p></div><button type="button" disabled={disabled || page.status==='paused'} onClick={()=>setFormPage(page.page_id)} className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-40"><FileText className="h-3.5 w-3.5"/>{page.form_mode==='pending'?'Select Forms':'Manage Forms & Sync'}</button></div>
               <div className="my-4 grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5 text-[10px]">
                 <div className="min-w-0"><p className="text-slate-500">Page ID</p><p className="mt-1 break-all font-mono font-semibold text-slate-700">{page.page_id}</p></div>
                 <div className="min-w-0"><p className="text-slate-500">Last access check</p><p className="mt-1 font-semibold text-slate-700">{dateLabel(page.health_checked_at)}</p></div>
@@ -262,6 +267,7 @@ export const MetaConnectPanel: React.FC<MetaConnectPanelProps> = ({ onChanged, f
         {results.length > 0 && <div aria-live="polite" className="space-y-1">{results.map(row => <p key={row.page_id} className={'rounded-lg px-3 py-2 text-xs ' + (row.status === 'connected' ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800')}><strong>{row.page_name}: </strong>{row.message || 'Connected successfully'}</p>)}</div>}
         <div className="flex items-start gap-2 rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-[11px] text-slate-600"><ShieldCheck className="h-4 w-4 shrink-0 text-slate-500" /><span>Page ownership is checked on the server. A Page can belong to only one workspace at a time. Disconnecting a Page does not delete imported leads.</span></div>
       </div>
+      {formPage && connected.some(p=>p.page_id===formPage) && <MetaFormManager key={formPage} pageId={formPage} pageName={connected.find(p=>p.page_id===formPage)?.page_name || 'Facebook Page'} onClose={()=>setFormPage(null)} onChanged={async()=>{await onChanged();await load();}}/>}
     </section>
   );
 };

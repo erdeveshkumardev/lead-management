@@ -44,6 +44,9 @@ class FakeMeta:
             return self.identity
         if path == "me/accounts":
             return {"data": self.pages}
+        if path.endswith("/leadgen_forms"):
+            return {"data": [{"id": "77", "name": "Main Enquiry", "status": "ACTIVE"},
+                             {"id": "555", "name": "Second Enquiry", "status": "ARCHIVED"}]}
         if path.endswith("/subscribed_apps"):
             return {"success": True}
         raise AssertionError(f"unexpected Graph call {method} {path}")
@@ -56,14 +59,18 @@ async def configure_platform(root_client, root_headers):
     return resp.json()
 
 
-async def connect_page(session, page_id):
+async def connect_page(session, page_id, *, configure=True):
     """The whole browser journey: start, Facebook sends the person back, choose a Page."""
     started = await session.post("/api/v1/meta/connect/start")
     assert started.status_code == 200, started.text
     state = parse_qs(urlparse(started.json()["url"]).query)["state"][0]
     back = await session.client.get("/api/v1/meta/callback", params={"code": "abc", "state": state})
     assert back.status_code == 303 and back.headers["location"].endswith("?meta=connected"), back.headers.get("location")
-    return await session.post("/api/v1/meta/connect/select", json={"page_id": page_id})
+    response = await session.post("/api/v1/meta/connect/select", json={"page_id": page_id})
+    if configure and response.status_code == 200:
+        saved = await session.put(f"/api/v1/meta/pages/{page_id}/forms", json={"form_ids": ["77", "555"], "auto_reconcile": False})
+        assert saved.status_code == 200, saved.text
+    return response
 
 
 async def test_platform_settings_are_super_admin_only_and_the_secret_is_never_returned(world):
@@ -300,10 +307,11 @@ async def test_authorized_retry_cannot_cross_tenants_or_connection_generations(w
     root_client, root = await platform_admin()
     await configure_platform(root_client, root)
     assert (await connect_page(world.admin_a, "1001")).status_code == 200
-    from app.services.meta_authorization import connection_version
+    from app.services.meta_authorization import connection_version, authorized_page
     tenant = await Tenant.get(world.tenant_a.id)
+    generation = connection_version(await authorized_page('1001'))
     raw = FacebookRawData(page_id="1001", leadgen_id="888001", form_id="555",
-        authorized_tenant_id=str(tenant.id), connection_version=connection_version(tenant), event_time=int(datetime.now(timezone.utc).timestamp()),
+        authorized_tenant_id=str(tenant.id), connection_version=generation, event_time=int(datetime.now(timezone.utc).timestamp()),
         distribution_status="failed", raw_graph_payload={"email": "legacy@example.com"},
         full_name="Private Person", email="legacy@example.com")
     await raw.insert()
@@ -331,7 +339,7 @@ async def test_authorized_retry_cannot_cross_tenants_or_connection_generations(w
     assert await Lead.find({"tenant_id": str(tenant.id)}).count() == 1
     assert await Lead.find({"tenant_id": str(world.tenant_b.id)}).count() == 0
     stale = FacebookRawData(page_id="1001", leadgen_id="888002", authorized_tenant_id=str(tenant.id),
-        connection_version=connection_version(tenant), event_time=int(datetime.now(timezone.utc).timestamp()), distribution_status="failed")
+        connection_version=generation, event_time=int(datetime.now(timezone.utc).timestamp()), distribution_status="failed")
     await stale.insert()
     assert (await world.admin_a.post("/api/v1/meta/disconnect")).status_code == 200
     assert (await connect_page(world.admin_b, "1001")).status_code == 200
@@ -401,6 +409,9 @@ async def test_multiple_pages_keep_independent_tokens_and_ownership(world, clien
     assert selected.status_code == 200, selected.text
     assert selected.json()["status"] == "success"
     assert {row["page_id"] for row in selected.json()["connected_pages"]} == {"1001", "1002"}
+    for pid in ("1001", "1002"):
+        saved = await admin.put(f"/api/v1/meta/pages/{pid}/forms", json={"form_ids": ["77"], "auto_reconcile": False})
+        assert saved.status_code == 200, saved.text
     assert "PAGE-TOKEN" not in selected.text
     assert ("DELETE", "1001/subscribed_apps") not in fake.calls
     from app.services.meta_authorization import authorized_page, connection_version
@@ -422,7 +433,7 @@ async def test_multiple_pages_keep_independent_tokens_and_ownership(world, clien
     monkeypatch.setattr("app.services.integration_service.fetch_meta_lead", fake_fetch)
     for pid, lead_id in [("1001", "88101"), ("1002", "88102")]:
         payload = {"object": "page", "entry": [{"id": pid, "time": int(datetime.now(timezone.utc).timestamp()),
-            "changes": [{"field": "leadgen", "value": {"leadgen_id": lead_id, "page_id": pid}}]}]}
+            "changes": [{"field": "leadgen", "value": {"leadgen_id": lead_id, "page_id": pid, "form_id": "77"}}]}]}
         body = json.dumps(payload).encode()
         headers = {"Content-Type": "application/json", "X-Hub-Signature-256": "sha256=" + hmac.new(APP_SECRET.encode(), body, hashlib.sha256).hexdigest()}
         result = await client.post("/api/v1/webhooks/meta", content=body, headers=headers)
@@ -499,7 +510,7 @@ async def test_durable_meta_worker_retries_transient_errors_and_deduplicates(wor
 
     monkeypatch.setattr("app.services.integration_service.fetch_meta_lead", fetch)
     payload = {"object": "page", "entry": [{"id": "1001", "time": int(datetime.now(timezone.utc).timestamp()),
-        "changes": [{"field": "leadgen", "value": {"leadgen_id": "99001", "page_id": "1001"}}]}]}
+        "changes": [{"field": "leadgen", "value": {"leadgen_id": "99001", "page_id": "1001", "form_id": "77"}}]}]}
     body = json.dumps(payload).encode()
     headers = {"Content-Type": "application/json", "X-Hub-Signature-256": "sha256=" + hmac.new(APP_SECRET.encode(), body, hashlib.sha256).hexdigest()}
     assert (await client.post("/api/v1/webhooks/meta", content=body, headers=headers)).status_code == 200
@@ -595,3 +606,145 @@ def test_page_picture_cdn_validation_and_raster_formats():
         assert not allowed_cdn_url(url)
     assert image_mime(b"\xff\xd8\xfftest") == "image/jpeg"
     assert image_mime(b"<svg onload='alert(1)'/>") is None
+
+
+async def test_form_selection_and_all_history_are_scoped_and_paginated(world, client, monkeypatch):
+    from datetime import timedelta
+    from app.services import meta_history
+    fake = FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    admin = world.admin_a
+    connected = await connect_page(admin, "1001", configure=False)
+    assert connected.status_code == 200
+    assert connected.json()["connected_pages"][0]["form_mode"] == "pending"
+    forms_path = "/api/v1/meta/pages/1001/forms"
+    history_path = "/api/v1/meta/pages/1001/history"
+    assert (await world.admin_b.get(forms_path)).status_code == 404
+    assert (await world.staff_a.get(forms_path)).status_code == 403
+    assert (await admin.post(history_path, json={"period": "all"})).status_code == 400
+    assert (await admin.put(forms_path, json={"form_ids": []})).status_code == 422
+    assert (await admin.put(forms_path, json={"form_ids": ["999"]})).status_code == 400
+    listed = (await admin.get(forms_path)).json()
+    assert {f["id"] for f in listed["forms"]} == {"77", "555"}
+    assert listed["selected_ids"] == []
+
+    def signed_event(fid, lead_id):
+        payload = {"object": "page", "entry": [{"id": "1001", "time": int(datetime.now(timezone.utc).timestamp()),
+            "changes": [{"field": "leadgen", "value": {"leadgen_id": lead_id, "form_id": fid, "page_id": "1001"}}]}]}
+        body = json.dumps(payload).encode()
+        headers = {"Content-Type": "application/json", "X-Hub-Signature-256": "sha256=" + hmac.new(APP_SECRET.encode(), body, hashlib.sha256).hexdigest()}
+        return body, headers
+
+    body, headers = signed_event("77", "81000")
+    assert (await client.post("/api/v1/webhooks/meta", content=body, headers=headers)).json()["received"] == 0
+    old = (datetime.now(timezone.utc) - timedelta(days=120)).isoformat()
+    calls = []
+    original = fake.graph
+
+    async def graph(method, path, params=None):
+        if path == "77/leads":
+            calls.append(params.get("after"))
+            assert params["access_token"] == "PAGE-TOKEN-1"
+            lead_id = "81002" if params.get("after") else "81001"
+            result = {"data": [{"id": lead_id, "form_id": "77", "created_time": old,
+                "field_data": [{"name": "full_name", "values": ["Historical Customer"]},
+                               {"name": "email", "values": [lead_id + "@example.com"]}]}]}
+            if not params.get("after"):
+                result["paging"] = {"next": "ignored external URL", "cursors": {"after": "page2"}}
+            return result
+        return await original(method, path, params)
+
+    monkeypatch.setattr("app.services.meta_service._graph", graph)
+    saved = await admin.put(forms_path, json={"form_ids": ["77"], "history_range": "all", "auto_reconcile": False})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["job"]["status"] == "queued"
+    assert (await admin.post(history_path, json={"period": "all"})).status_code == 409
+    body, headers = signed_event("555", "81003")
+    assert (await client.post("/api/v1/webhooks/meta", content=body, headers=headers)).json()["received"] == 0
+    for _ in range(4):
+        await meta_history.run_once()
+    status = (await admin.get(history_path)).json()["jobs"][0]
+    assert status["status"] == "completed", status
+    assert status["imported"] == 2 and calls == [None, "page2"]
+    assert "PAGE-TOKEN" not in json.dumps(status)
+    leads = await Lead.find({"tenant_id": str(world.tenant_a.id)}).to_list()
+    assert len(leads) == 2
+    assert all(lead.facebook_form_name == "Main Enquiry" and lead.facebook_submitted_at for lead in leads)
+    assert await Lead.find({"tenant_id": str(world.tenant_b.id)}).count() == 0
+    assert (await admin.post(history_path, json={"period": "all", "form_id": "555"})).status_code == 400
+    assert (await admin.post(history_path, json={"period": "all"})).status_code == 202
+    for _ in range(4):
+        await meta_history.run_once()
+    again = (await admin.get(history_path)).json()["jobs"][0]
+    assert again["duplicates"] == 2 and again["imported"] == 0
+    assert await Lead.find({"tenant_id": str(world.tenant_a.id)}).count() == 2
+    await root_client.aclose()
+
+
+async def test_form_mapping_and_automatic_recovery_are_tenant_scoped(world, monkeypatch):
+    from datetime import timedelta
+    from app.models.product import Product
+    from app.models.user import User
+    from app.services import meta_history, meta_page_registry, meta_authorization
+    from app.services.meta_form_mapping import apply
+    from app.services.adapters.facebook import FacebookAdapter
+
+    fake = FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    admin = world.admin_a
+    tid = str(world.tenant_a.id)
+    product = await Product(tenant_id=tid, name="Residential Property").insert()
+    foreign = await Product(tenant_id=str(world.tenant_b.id), name="Other Product").insert()
+    staff = await User.find_one({"tenant_id": tid, "email": "staff1@alpha.example"})
+    assert (await connect_page(admin, "1001", configure=False)).status_code == 200
+    original = fake.graph
+
+    async def graph(method, path, params=None):
+        if path == "1001/leadgen_forms":
+            return {"data": [{"id": "77", "name": "Main Enquiry", "status": "ACTIVE",
+                              "questions": [{"key": "customer_email", "label": "Your email"},
+                                            {"key": "requirements", "label": "Your requirements"}]}]}
+        if path == "77/leads":
+            now = datetime.now(timezone.utc)
+            return {"data": [
+                {"id": "82001", "form_id": "77", "created_time": (now - timedelta(days=1)).isoformat(),
+                 "field_data": [{"name": "customer_email", "values": ["old@example.com"]}]},
+                {"id": "82002", "form_id": "77", "created_time": (now - timedelta(seconds=1)).isoformat(),
+                 "field_data": [{"name": "customer_email", "values": ["new@example.com"]},
+                                {"name": "requirements", "values": ["Need site visit"]}]},
+                {"id": "82003", "form_id": "77", "created_time": (now - timedelta(seconds=1)).isoformat(), "field_data": []}
+            ]}
+        return await original(method, path, params)
+
+    monkeypatch.setattr("app.services.meta_service._graph", graph)
+    path = "/api/v1/meta/pages/1001/forms"
+    invalid = await admin.put(path, json={"form_ids": ["77"], "mappings": {"77": {"product_id": str(foreign.id)}}})
+    assert invalid.status_code == 400
+    invalid = await admin.put(path, json={"form_ids": ["77"], "mappings": {"77": {"fields": {"email": "not_a_question"}}}})
+    assert invalid.status_code == 400
+    saved = await admin.put(path, json={"form_ids": ["77"], "auto_reconcile": True,
+        "mappings": {"77": {"product_id": str(product.id), "assignee_id": str(staff.id),
+                              "fields": {"email": "customer_email", "inquiry_message": "requirements"}}}})
+    assert saved.status_code == 200, saved.text
+    owner = await meta_authorization.authorized_page("1001")
+    row = await meta_page_registry.pages().find_one({"_id": "1001"})
+    assert row["selected_forms"][0]["mapping"]["product_id"] == str(product.id)
+    # Advance only the synthetic selection time for deterministic recovery coverage.
+    cutoff = datetime.utcnow() - timedelta(minutes=2)
+    await meta_page_registry.pages().update_one({"_id": "1001"}, {"$set": {
+        "connected_at": cutoff, "form_enabled_at": cutoff, "selected_forms.0.enabled_at": cutoff,
+        "next_history_sync_at": datetime.utcnow() - timedelta(seconds=1)}})
+    await meta_history.schedule_reconciliation()
+    for _ in range(3):
+        await meta_history.run_once()
+    status = (await admin.get("/api/v1/meta/pages/1001/history")).json()["jobs"][0]
+    assert status["kind"] == "automatic" and status["status"] == "partial", status
+    assert status["imported"] == 1 and status["skipped"] == 1 and status["failed"] == 1
+    lead = await Lead.find_one({"tenant_id": tid})
+    assert lead.email == "new@example.com" and lead.product_inquired == "Residential Property"
+    assert lead.assigned_to_user_id == str(staff.id) and lead.inquiry_message == "Need site visit"
+    assert lead.facebook_form_name == "Main Enquiry"
+    assert await Lead.find({"tenant_id": str(world.tenant_b.id)}).count() == 0
+    await root_client.aclose()

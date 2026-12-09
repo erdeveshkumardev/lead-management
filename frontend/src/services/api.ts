@@ -148,6 +148,9 @@ export interface Lead {
   source_lead_id?: string;
   facebook_page_id?: string;
   facebook_page_name?: string;
+  facebook_form_id?: string;
+  facebook_form_name?: string;
+  facebook_submitted_at?: string;
   facebook_page_name_current?: boolean;
   full_name: string;
   phone: string;
@@ -814,6 +817,12 @@ export const api = {
 
   /** Company administrator: "Connect with Facebook". */
   getMetaStatus: () => request('/meta/status'),
+  getMetaForms: (id: string) => request('/meta/pages/' + encodeURIComponent(id) + '/forms'),
+  saveMetaForms: (id: string, data: {form_ids: string[]; history_range: string; auto_reconcile: boolean; mappings?: Record<string, {product_id?: string|null; assignee_id?: string|null; fields?: Record<string,string>}>}) =>
+    request('/meta/pages/' + encodeURIComponent(id) + '/forms', {method:'PUT', body:data}),
+  startMetaHistory: (id: string, period: string, formId?: string) =>
+    request('/meta/pages/' + encodeURIComponent(id) + '/history', {method:'POST', body:{period, form_id:formId}}),
+  getMetaHistory: (id: string) => request('/meta/pages/' + encodeURIComponent(id) + '/history'),
   getMetaPagePictures: (pageIds: string[], signal?: AbortSignal) => request('/meta/pages/pictures', { method: 'POST', body: { page_ids: pageIds }, signal }),
   checkMetaPage: (pageId: string) => request(`/meta/pages/${encodeURIComponent(pageId)}/check`, { method: 'POST' }),
   startMetaConnect: () => request('/meta/connect/start', { method: 'POST' }),

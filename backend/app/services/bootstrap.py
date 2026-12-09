@@ -37,6 +37,11 @@ INTEGRATION_PROVIDERS = ("indiamart", "facebook", "tradeindia", "justdial", "web
 async def ensure_indexes() -> None:
     db = get_db()
     specs = [
+        ("meta_history_jobs", [("active_key", ASCENDING)], {"unique": True, "sparse": True, "name": "meta_history_active_page"}),
+        ("meta_history_jobs", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "meta_history_ttl"}),
+        ("meta_history_jobs", [("tenant_id", ASCENDING), ("page_id", ASCENDING), ("created_at", DESCENDING)], {"name": "meta_history_recent"}),
+        ("meta_history_jobs", [("status", ASCENDING), ("next_run_at", ASCENDING), ("lease_until", ASCENDING)], {"name": "meta_history_queue"}),
+        ("meta_page_connections", [("state", ASCENDING), ("auto_reconcile", ASCENDING), ("next_history_sync_at", ASCENDING)], {"name": "meta_reconcile_due"}),
         ("meta_page_picture_cache", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "meta_picture_ttl"}),
         ("support_issues", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "support_retention"}),
         ("support_issues", [("tenant_id", ASCENDING), ("last_seen_at", DESCENDING)], {"name": "support_company_recent"}),

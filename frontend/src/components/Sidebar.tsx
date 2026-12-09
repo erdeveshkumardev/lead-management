@@ -39,7 +39,7 @@ const NAV_ITEMS = [
   { id: 'superadmin', label: 'Tenants & Licensing', icon: Building2 },
   { id: 'meta_platform', label: 'Meta (Facebook) App', icon: Link2 },
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'kanban', label: 'Kanban Pipeline', icon: KanbanSquare },
+  { id: 'kanban', label: 'Lead Stages', icon: KanbanSquare },
   { id: 'leads', label: 'All Leads', icon: Users },
   { id: 'invoices', label: 'Invoices & Bills', icon: Receipt },
   { id: 'team', label: 'Users & Permissions', icon: UserPlus },

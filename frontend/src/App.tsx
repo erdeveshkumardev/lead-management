@@ -419,7 +419,7 @@ export function App() {
       case 'dashboard':
         return { title: 'Sales Performance & Financial Analytics', subtitle: 'Real-time overview of revenue, conversion rates & pipelines' };
       case 'kanban':
-        return { title: 'Customizable Lead Pipeline & Stages', subtitle: 'Track opportunities, move stages & convert won leads to GST bills' };
+        return { title: 'Lead Stages', subtitle: 'Track opportunities, move stages & convert won leads to GST bills' };
       case 'leads':
         return { title: 'Centralized Lead Ingestion Master', subtitle: 'All inbound inquiries from IndiaMART, TradeIndia, Meta & Website' };
       case 'invoices':

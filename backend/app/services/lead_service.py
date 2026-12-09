@@ -108,7 +108,17 @@ async def mutate_lead(
     raise HTTPException(status_code=409, detail="This lead was updated by someone else. Please refresh and try again.")
 
 
-ASSIGNABLE_ROLES = ("staff", "agent", "manager")  # company / platform administrators never own leads
+ASSIGNABLE_ROLES = ("staff", "agent", "manager")  # explicit assignment remains restricted to sales roles
+
+
+async def default_lead_owner(tenant_id: str) -> Tuple[Optional[str], Optional[str]]:
+    """Only a single active company admin with no other tenant users receives default ownership."""
+    rows = await User.get_motor_collection().find(
+        {"tenant_id": tenant_id}, {"role": 1, "is_active": 1, "full_name": 1}
+    ).limit(2).to_list(length=2)
+    if len(rows) == 1 and rows[0].get("role") == "company_admin" and rows[0].get("is_active") is True:
+        return str(rows[0]["_id"]), rows[0].get("full_name") or "Company Admin"
+    return None, None
 
 
 async def assign_lead_round_robin(tenant_id: str) -> Tuple[Optional[str], Optional[str]]:
@@ -217,7 +227,7 @@ async def _process_and_save_lead(
     email_notify: bool = True,
 ) -> Tuple[Lead, bool]:
     """
-    New leads start in the Unassigned (open pool) state; a manager / administrator assigns them.
+    Default ownership is the sole active company administrator when no other account exists; otherwise the open pool.
     `assignee` keeps ownership with the sales user who entered the lead; `auto_assign` enables round-robin.
     """
     phone = normalize_phone_number(dto.phone)
@@ -257,11 +267,17 @@ async def _process_and_save_lead(
         return lead, True
 
     agent_id, agent_name = (None, None)
+    sole_admin = False
     if assignee:
         agent_id, agent_name = assignee
         await adjust_assignment_counts(None, agent_id)
     elif auto_assign:
         agent_id, agent_name = await assign_lead_round_robin(dto.tenant_id)
+    else:
+        agent_id, agent_name = await default_lead_owner(dto.tenant_id)
+        sole_admin = bool(agent_id)
+        if sole_admin:
+            await adjust_assignment_counts(None, agent_id)
 
     gstin = normalize_gstin(dto.gstin)
     state_code = resolve_state_code(gstin) or resolve_state_code(dto.state)
@@ -274,6 +290,7 @@ async def _process_and_save_lead(
         facebook_form_id=clean_text(dto.facebook_form_id, 40),
         facebook_form_name=clean_text(dto.facebook_form_name, 150),
         facebook_submitted_at=dto.facebook_submitted_at,
+        enquiry_at=dto.enquiry_at or dto.facebook_submitted_at or (datetime.utcnow() if dto.source in ("manual", "website") else None),
         full_name=clean_text(dto.full_name, 200) or "Unknown",
         phone=phone,
         email=email,
@@ -297,7 +314,7 @@ async def _process_and_save_lead(
         timeline=[TimelineItem(
             activity_type="LEAD_CREATED",
             note=f"New lead captured from {(dto.source or 'manual').upper()}."
-                 + ("" if (assignee or auto_assign) else " Placed in Open Pool (Unassigned)."),
+                 + ("" if agent_id else " Placed in Open Pool (Unassigned)."),
             performed_by_id=actor_id or "SYSTEM",
             performed_by_name=actor_name or "Ingestion Worker",
             metadata={"raw_source": dto.source, "source_lead_id": dto.source_lead_id} if dto.source_lead_id else {},
@@ -306,8 +323,9 @@ async def _process_and_save_lead(
     if agent_name:
         lead.timeline.append(TimelineItem(
             activity_type="ASSIGNMENT",
-            note=(f"Assigned to {agent_name} (lead owner)." if assignee
-                  else f"Auto-assigned to {agent_name} via Round-Robin rule."),
+            note=(f"Auto-assigned to {agent_name} (sole company administrator)." if sole_admin else
+                  f"Assigned to {agent_name} (lead owner)." if assignee else
+                  f"Auto-assigned to {agent_name} via Round-Robin rule."),
             performed_by_id="SYSTEM",
             performed_by_name="Rule Engine",
         ))

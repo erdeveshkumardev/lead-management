@@ -35,6 +35,7 @@ from app.models.tenant import Tenant, generate_verify_token
 from app.models.user import User
 from app.services import meta_service, meta_page_registry
 from app.services.meta_service import MetaError
+from app.services.meta_form_mapping import FormMapping
 
 logger = logging.getLogger("app.meta")
 router = APIRouter(prefix="/meta", tags=["Meta (Facebook) Lead Ads"])
@@ -433,6 +434,7 @@ class FormSelectionRequest(BaseModel):
     form_ids: List[str] = Field(min_length=1, max_length=10000)
     history_range: Literal["0", "7", "30", "60", "90", "all"] = "0"
     auto_reconcile: bool = True
+    mappings: Optional[Dict[str, FormMapping]] = Field(default=None, max_length=10000)
 
 
 class HistoryRequest(BaseModel):
@@ -450,7 +452,7 @@ async def _load_forms(owner):
 
 @router.get("/pages/{page_id}/forms")
 async def page_forms(page_id: str, ctx: AuthContext = Depends(company_settings)):
-    from app.services import meta_history, meta_authorization
+    from app.services import meta_history, meta_authorization, meta_form_mapping
     tenant = await _company_tenant(ctx)
     tid = str(tenant.id)
     owner = await meta_history.owned(tid, page_id)
@@ -462,12 +464,14 @@ async def page_forms(page_id: str, ctx: AuthContext = Depends(company_settings))
     row = await meta_page_registry.pages().find_one({"_id": page_id, "tenant_id": tid})
     return {"forms": forms, "selected_ids": [f["id"] for f in current.selected_forms or []],
             "form_mode": current.form_mode, "auto_reconcile": bool(row.get("auto_reconcile")),
-            "jobs": await meta_history.history(tid, page_id)}
+            "jobs": await meta_history.history(tid, page_id),
+            "mappings": {f["id"]: f.get("mapping", {}) for f in current.selected_forms or []},
+            "mapping_options": await meta_form_mapping.options(tid), "can_assign": ctx.has("leads_assign")}
 
 
 @router.put("/pages/{page_id}/forms")
 async def save_page_forms(page_id: str, payload: FormSelectionRequest, ctx: AuthContext = Depends(company_settings)):
-    from app.services import meta_history, meta_authorization
+    from app.services import meta_history, meta_authorization, meta_form_mapping
     tenant = await _company_tenant(ctx)
     tid = str(tenant.id)
     ids = list(dict.fromkeys(payload.form_ids))
@@ -484,11 +488,25 @@ async def save_page_forms(page_id: str, payload: FormSelectionRequest, ctx: Auth
             if meta_authorization.connection_version(current) != meta_authorization.connection_version(owner):
                 raise HTTPException(409, "Connection changed. Refresh Forms and try again.")
             now = datetime.utcnow()
-            changed = current.form_mode != "selected" or set(ids) != {f["id"] for f in current.selected_forms or []}
+            old = {f["id"]: f for f in current.selected_forms or []}
+            supplied = payload.mappings or {}
+            if any(fid not in ids for fid in supplied):
+                raise HTTPException(400, "Configure mappings only for selected Forms.")
+            selected = []
+            for fid in ids:
+                record = {key: catalog[fid][key] for key in ("id", "name", "status")}
+                prior = old.get(fid, {})
+                if fid in supplied:
+                    record["mapping"] = await meta_form_mapping.validate(tid, supplied[fid], catalog[fid]["questions"], ctx.has("leads_assign"))
+                elif prior.get("mapping"):
+                    record["mapping"] = prior["mapping"]
+                selected.append(record)
+            changed = (current.form_mode != "selected" or set(ids) != set(old)
+                       or any(f.get("mapping", {}) != old.get(f["id"], {}).get("mapping", {}) for f in selected))
             active = await meta_history.jobs().find_one({"active_key": f"{tid}:{page_id}"})
             if active and not changed and payload.history_range != "0":
                 raise HTTPException(409, "A lead sync is already running for this Page.")
-            values = {"form_mode": "selected", "selected_forms": [catalog[fid] for fid in ids],
+            values = {"form_mode": "selected", "selected_forms": selected,
                       "auto_reconcile": payload.auto_reconcile, "next_history_sync_at": now + timedelta(hours=6)}
             if changed:
                 values.update({"form_revision": uuid4().hex, "form_enabled_at": now})

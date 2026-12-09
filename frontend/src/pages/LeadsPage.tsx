@@ -29,7 +29,8 @@ import {
   Upload,
   Trash2,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  FileText
 } from 'lucide-react';
 
 interface LeadsPageProps {
@@ -63,6 +64,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
   onMoveStage
 }) => {
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [quickDetailsId, setQuickDetailsId] = useState<string | null>(null);
   const leadsRef = useRef<Lead[]>(leads);
   leadsRef.current = leads;
   const [total, setTotal] = useState(0);
@@ -952,6 +954,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                 <tr>
                   <th className="p-3.5">Customer & Company</th>
                   <th className="p-3.5">Phone & Email</th>
+                  <th scope="col" className="p-3.5 whitespace-nowrap">Lead Details</th>
                   <th className="p-3.5">Lead Source</th>
                   <th className="p-3.5">Category (Hot/Cold)</th>
                   <th className="p-3.5">Assigned Staff</th>
@@ -997,6 +1000,19 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                           <span>{l.phone}</span>
                         </div>
                         {l.email && <div className="text-[10px] text-slate-400 mt-0.5">{l.email}</div>}
+                      </td>
+
+                      {/* Read-only details, independent of the activity modal */}
+                      <td className="p-3.5" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          disabled={!leadId}
+                          onClick={() => setQuickDetailsId(leadId)}
+                          aria-label={`View details for ${l.full_name}`}
+                          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-40"
+                        >
+                          <FileText className="h-3.5 w-3.5" aria-hidden="true" /> View Details
+                        </button>
                       </td>
 
                       {/* Source */}
@@ -1161,7 +1177,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                           onClick={() => onLeadClick(l)}
                           className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:bg-slate-100 transition-colors"
                         >
-                          Details
+                          Activity
                         </button>
                         {canDelete && (
                           <button
@@ -1207,6 +1223,10 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {quickDetailsId && (
+        <LeadQuickDetails key={quickDetailsId} leadId={quickDetailsId} onClose={() => setQuickDetailsId(null)} />
       )}
 
       <ConfirmModal
@@ -1447,3 +1467,133 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
     </div>
   );
 };
+
+
+// The table's records are summaries. Fetch the authorized full record on demand
+// rather than treating a missing custom field in a list response as an empty answer.
+function LeadQuickDetails({ leadId, onClose }: { leadId: string; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [lead, setLead] = useState<Lead | null>(null);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const element = dialog.current;
+    if (element && !element.open) element.showModal();
+    return () => { if (element?.open) element.close(); };
+  }, []);
+
+  useEffect(() => {
+    let current = true;
+    setLead(null);
+    setError('');
+    void (async () => {
+      try {
+        const result = await api.getLead(leadId);
+        if (!current) return;
+        if (isApiError(result)) {
+          setError(apiMessage(result, 'Unable to load lead details.'));
+        } else if (!result || (result._id || result.id) !== leadId) {
+          setError('Lead details are unavailable.');
+        } else {
+          setLead(result);
+        }
+      } catch {
+        if (current) setError('Unable to load lead details. Please try again.');
+      }
+    })();
+    return () => { current = false; };
+  }, [leadId, attempt]);
+
+  const displayValue = (value: unknown): string => {
+    if (value == null) return '';
+    if (typeof value === 'object') return JSON.stringify(value) || '';
+    return String(value);
+  };
+
+  const fields = lead ? [
+    ['Full name', lead.full_name],
+    ['Company', lead.company_name],
+    ['Phone', lead.phone],
+    ['Email', lead.email],
+    ['Location', [lead.city, lead.state, lead.pincode].filter(Boolean).join(', ')],
+    ['Billing address', lead.address],
+    ['GSTIN', lead.gstin],
+    ['Product inquired', lead.product_inquired],
+    ['Assigned to', lead.assigned_to_user_name || 'Unassigned'],
+    ['Created on', lead.created_at ? formatIndianDate(lead.created_at) : ''],
+    ['Facebook Page', lead.facebook_page_name || lead.facebook_page_id],
+    ['Facebook Form', lead.facebook_form_name || lead.facebook_form_id],
+    ['Submitted on', lead.facebook_submitted_at ? formatIndianDateTime(lead.facebook_submitted_at, false) : ''],
+  ] : [];
+  const additional = Object.entries(lead?.custom_fields || {}).filter(([, value]) =>
+    value != null && displayValue(value).trim() !== '');
+
+  return (
+    <dialog
+      ref={dialog}
+      aria-labelledby="lead-quick-details-title"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+      className="fixed inset-0 m-auto w-[calc(100%-1.5rem)] max-w-xl max-h-[90vh] overflow-hidden rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/50"
+    >
+      <div className="flex max-h-[90vh] flex-col">
+        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-100 px-4 py-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="shrink-0 rounded-xl bg-blue-50 p-2.5 text-blue-600"><FileText className="h-5 w-5" aria-hidden="true" /></span>
+            <div className="min-w-0">
+              <h2 id="lead-quick-details-title" className="text-base font-bold">Lead Details</h2>
+              {lead && <p className="mt-0.5 break-words text-xs text-slate-500">{lead.full_name}</p>}
+            </div>
+          </div>
+          <button type="button" autoFocus onClick={onClose} aria-label="Close lead details" className="shrink-0 rounded-lg p-2 text-slate-500 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500">
+            <X className="h-5 w-5" />
+          </button>
+        </header>
+        <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-6">
+          {error ? (
+            <div role="alert" className="space-y-3 rounded-xl bg-rose-50 p-4 text-sm text-rose-800">
+              <p>{error}</p>
+              <button type="button" onClick={() => setAttempt((n) => n + 1)} className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold">Try again</button>
+            </div>
+          ) : !lead ? (
+            <p role="status" className="py-10 text-center text-sm text-slate-500">Loading lead details…</p>
+          ) : (
+            <div className="space-y-5 text-sm">
+              <section aria-label="Customer information">
+                <h3 className="mb-2 text-xs font-bold text-slate-600">Customer information</h3>
+                <dl className="grid grid-cols-1 gap-x-5 gap-y-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-2 sm:p-4">
+                  {fields.filter(([, value]) => value != null && value !== '').map(([label, value]) => (
+                    <div key={label} className="min-w-0">
+                      <dt className="text-xs text-slate-500">{label}</dt>
+                      <dd className="mt-0.5 whitespace-pre-wrap break-words font-medium text-slate-800">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+              {lead.inquiry_message && (
+                <section aria-label="Enquiry">
+                  <h3 className="mb-2 text-xs font-bold text-slate-600">Enquiry / Requirement</h3>
+                  <p className="whitespace-pre-wrap break-words rounded-xl border border-slate-200 p-3 text-slate-700">{lead.inquiry_message}</p>
+                </section>
+              )}
+              {additional.length > 0 && (
+                <section aria-label="Custom fields">
+                  <h3 className="mb-2 text-xs font-bold text-slate-600">Custom Fields</h3>
+                  <dl className="grid grid-cols-1 gap-x-5 gap-y-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-2 sm:p-4">
+                    {additional.map(([label, value]) => (
+                      <div key={label} className="min-w-0">
+                        <dt className="break-words text-xs capitalize text-slate-500">{label.replace(/_/g, ' ')}</dt>
+                        <dd className="mt-0.5 whitespace-pre-wrap break-words font-medium text-slate-800">{displayValue(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </dialog>
+  );
+}

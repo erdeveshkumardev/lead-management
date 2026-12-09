@@ -3,7 +3,10 @@ import { AlertCircle, Check, CheckCircle2, Clock3, Download, FileText, History, 
 import { api, apiMessage, isApiError } from '../services/api';
 import { FacebookMark } from './FacebookBrand';
 
-type Form = { id: string; name: string; status: string };
+type Form = { id: string; name: string; status: string; questions?: {key:string;label:string}[] };
+type Mapping = {product_id?: string|null; assignee_id?: string|null; fields?:Record<string,string>};
+type Option = {id:string;name:string};
+const targets = [['full_name','Full name'],['phone','Phone'],['email','Email'],['company_name','Company'],['city','City'],['state','State'],['inquiry_message','Enquiry message'],['product_inquired','Product interest']];
 type Job = { id: string; status: string; period: string; kind: string; created_at: string; updated_at: string; finished_at?: string; imported: number; duplicates: number; failed: number; skipped: number; form_index: number; forms_total: number; error?: string };
 const ranges = [['0','Only future leads'],['7','Last 7 days'],['30','Last 30 days'],['60','Last 60 days'],['90','Last 90 days'],['all','All available historical leads']];
 const active = (j: Job) => j.status === 'queued' || j.status === 'running';
@@ -14,6 +17,12 @@ export function MetaFormManager({ pageId, pageName, onClose, onChanged }: {pageI
   const [forms,setForms] = useState<Form[]>([]);
   const [selected,setSelected] = useState<string[]>([]);
   const [saved,setSaved] = useState<string[]>([]);
+  const [mappings,setMappings] = useState<Record<string,Mapping>>({});
+  const [savedMappings,setSavedMappings] = useState<Record<string,Mapping>>({});
+  const [products,setProducts] = useState<Option[]>([]);
+  const [staff,setStaff] = useState<Option[]>([]);
+  const [canAssign,setCanAssign] = useState(false);
+  const [optionsTruncated,setOptionsTruncated] = useState(false);
   const [jobs,setJobs] = useState<Job[]>([]);
   const [mode,setMode] = useState('');
   const [period,setPeriod] = useState('all');
@@ -35,6 +44,9 @@ export function MetaFormManager({ pageId, pageName, onClose, onChanged }: {pageI
       const catalog: Form[] = Array.isArray(res.forms) ? res.forms : [];
       const ids: string[] = (res.selected_ids || []).filter((id:string)=>catalog.some(f=>f.id===id));
       setForms(catalog);setMode(res.form_mode);setSaved(ids);setSelected(ids);
+      setMappings(res.mappings||{});setSavedMappings(res.mappings||{});
+      setProducts(res.mapping_options?.products||[]);setStaff(res.mapping_options?.staff||[]);
+      setCanAssign(!!res.can_assign);setOptionsTruncated(!!res.mapping_options?.truncated);
       setAuto(res.form_mode==='selected' ? !!res.auto_reconcile : true);
       setJobs(res.jobs || []);setPage(0);
       setPeriod(res.form_mode==='selected' ? '0' : 'all');
@@ -61,14 +73,21 @@ export function MetaFormManager({ pageId, pageName, onClose, onChanged }: {pageI
   const visible=forms.filter(f=>(f.name+' '+f.id+' '+f.status).toLowerCase().includes(search.trim().toLowerCase()));
   const pageCount=Math.max(1,Math.ceil(visible.length/20));
   const currentPage=Math.min(page,pageCount-1);
-  const dirty=selected.length!==saved.length || selected.some(id=>!saved.includes(id));
+  const changedMappings = Object.fromEntries(selected.filter(id=>JSON.stringify(mappings[id]||{})!==JSON.stringify(savedMappings[id]||{})).map(id=>[id,mappings[id]||{}]));
+  const dirty=selected.length!==saved.length || selected.some(id=>!saved.includes(id)) || Object.keys(changedMappings).length>0;
+  const changeMapping=(id:string,patch:Partial<Mapping>)=>setMappings(prev=>({...prev,[id]:{...prev[id],...patch}}));
+  const changeField=(id:string,target:string,key:string)=>setMappings(prev=>{
+    const fields={...(prev[id]?.fields||{})};
+    if(key)fields[target]=key;else delete fields[target];
+    return {...prev,[id]:{...prev[id],fields}};
+  });
   const save=async()=>{
     if(locked.current||!selected.length)return;
     locked.current=true;setBusy(true);setError('');setNotice('');
     try{
-      const res=await api.saveMetaForms(pageId,{form_ids:selected,history_range:period,auto_reconcile:auto});
+      const res=await api.saveMetaForms(pageId,{form_ids:selected,history_range:period,auto_reconcile:auto,mappings:changedMappings});
       if(isApiError(res)){setError(apiMessage(res,'Could not save Form selection.'));return;}
-      setSaved([...selected]);setMode('selected');
+      setSaved([...selected]);setSavedMappings(Object.fromEntries(selected.map(id=>[id,mappings[id]||{}])));setMode('selected');
       setNotice(res.job?'Configuration saved. Import queued; you may close this window.':'Configuration saved. Selected Forms are now enabled.');
       setPeriod('0');
       if(res.job)setJobs(prev=>[res.job,...prev.filter(j=>j.id!==res.job.id)].slice(0,10));
@@ -108,6 +127,7 @@ export function MetaFormManager({ pageId, pageName, onClose, onChanged }: {pageI
           </div>)}
         </div>}
         {pageCount>1&&<div className="flex items-center justify-between text-xs"><button disabled={currentPage===0} onClick={()=>setPage(currentPage-1)} className={btn+' border'}>Previous</button><span>{currentPage+1} / {pageCount}</span><button disabled={currentPage+1>=pageCount} onClick={()=>setPage(currentPage+1)} className={btn+' border'}>Next</button></div>}
+        {selected.length>0&&!loading&&<details className="rounded-2xl border border-slate-200 p-4"><summary className="cursor-pointer text-sm font-extrabold text-slate-800">Advanced Form mapping (optional)</summary><p className="mt-2 text-xs text-slate-500">Use automatic field detection, or map individual questions, a product and a default sales owner. Existing lead owners will not be changed by repeat enquiries.</p>{optionsTruncated&&<p className="mt-2 text-xs text-amber-700">The first 500 active products and staff are listed.</p>}<div className="mt-3 max-h-96 space-y-2 overflow-y-auto">{forms.filter(f=>selected.includes(f.id)).map(f=><details key={f.id} className="rounded-xl border border-slate-200 p-3"><summary className="cursor-pointer break-words text-xs font-bold">{f.name}</summary><div className="mt-3 grid gap-3 sm:grid-cols-2"><label className="text-xs font-semibold">Default CRM product<select disabled={busy} className="mt-1 w-full rounded-lg border border-slate-200 bg-white p-2 text-xs" value={mappings[f.id]?.product_id||''} onChange={e=>changeMapping(f.id,{product_id:e.target.value||null})}><option value="">Use enquiry answer / no default</option>{products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label className="text-xs font-semibold">Default assignee<select disabled={busy||!canAssign} className="mt-1 w-full rounded-lg border border-slate-200 bg-white p-2 text-xs" value={mappings[f.id]?.assignee_id||''} onChange={e=>changeMapping(f.id,{assignee_id:e.target.value||null})}><option value="">Open pool / unassigned</option>{staff.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label>{(f.questions||[]).length>0?targets.map(([key,label])=><label key={key} className="text-xs font-semibold">{label}<select disabled={busy} value={mappings[f.id]?.fields?.[key]||''} onChange={e=>changeField(f.id,key,e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 bg-white p-2 text-xs"><option value="">Automatic mapping</option>{f.questions!.map((q,i)=><option key={q.key+i} value={q.key}>{q.label}</option>)}</select></label>):<p className="text-xs text-slate-500 sm:col-span-2">Meta has not supplied question metadata. Standard field detection remains active.</p>}</div></details>)}</div></details>}
         {!selected.length&&!loading&&<p className="text-xs font-semibold text-rose-700">Select at least one Form to continue.</p>}
         <div className="rounded-2xl border border-slate-200 p-4">
           <h4 className="flex items-center gap-2 text-sm font-extrabold"><History className="h-4 w-4 text-blue-600"/>Import Historical Leads</h4>

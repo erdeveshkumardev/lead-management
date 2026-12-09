@@ -336,14 +336,14 @@ class NotificationService:
             lines.append(f"{idx}. {name} ({lead_phone}) - {str(kind).upper()}")
         preview = "\n".join(lines)
         if total > 3:
-            preview += f"\n... aur {total - 3} aur leads"
+            preview += f"\n... and {total - 3} more leads"
 
         message = (
             f"🔔 *LeadCRM Follow-up Reminder*\n\n"
-            f"Namaste *{staff_user.full_name}* Ji! 👋\n"
-            f"Aapke paas aaj *{total} pending follow-up(s)* hain jin par customer ko connect karna hai:\n\n"
+            f"Hello *{staff_user.full_name}*,\n"
+            f"You have *{total} pending follow-up(s)* to complete today:\n\n"
             f"{preview}\n\n"
-            f"👉 CRM Dashboard check karein aur status update karein:\n{_portal_url()}\n\n"
+            f"Open the CRM dashboard to review and update their status:\n{_portal_url()}\n\n"
             f"_{tenant.company_name} Sales Operations_"
         )
         return await NotificationService.send_whatsapp(tenant, phone, message)

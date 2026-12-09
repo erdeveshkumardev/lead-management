@@ -237,7 +237,8 @@ async def step(job):
         try:
             assignee = await apply(owner, dto, item)
             _, duplicate = await process_and_save_lead(dto, actor_id=job.get("actor_id"), assignee=assignee,
-                actor_name="Meta historical sync" if job["kind"] == "manual" else "Meta reconciliation")
+                actor_name="Meta historical sync" if job["kind"] == "manual" else "Meta reconciliation",
+                email_notify=job["kind"] != "manual")
         except ValueError:
             counts["failed"] += 1
             continue

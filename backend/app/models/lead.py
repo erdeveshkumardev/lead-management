@@ -43,6 +43,10 @@ class Lead(Document):
     facebook_page_id: Optional[str] = None
     facebook_page_name: Optional[str] = None  # captured at import time
 
+    facebook_form_id: Optional[str] = None
+    facebook_form_name: Optional[str] = None
+    facebook_submitted_at: Optional[datetime] = None
+
     # Contact Details
     full_name: str
     phone: Indexed(str)  # Standardized e.g. "9876543210" for fast deduplication lookup
@@ -104,5 +108,6 @@ class Lead(Document):
             [("tenant_id", 1), ("phone", 1)],
             [("tenant_id", 1), ("stage", 1)],
             [("tenant_id", 1), ("source", 1)],
+            [("tenant_id", 1), ("facebook_page_id", 1), ("facebook_form_id", 1)],
             [("tenant_id", 1), ("created_at", -1)],
         ]

@@ -44,7 +44,7 @@ async def graph_forms(owner):
     token = decrypt_str(owner.encrypted_token)
     forms = {}
     cursor = None
-    fields = "id,name,status,questions"
+    fields = "id,name,status,questions,leads_count,expired_leads_count"
     for _ in range(100):
         params = {"fields": fields, "limit": 100, "access_token": token}
         if cursor:
@@ -54,8 +54,14 @@ async def graph_forms(owner):
         except meta_service.MetaError as exc:
             if exc.code != 100 or fields == "id,name,status":
                 raise
-            fields = "id,name,status"
-            body = await meta_service._graph("GET", f"{owner.page_id}/leadgen_forms", {**params, "fields": fields})
+            fields = "id,name,status,questions"
+            try:
+                body = await meta_service._graph("GET", f"{owner.page_id}/leadgen_forms", {**params, "fields": fields})
+            except meta_service.MetaError as fallback:
+                if fallback.code != 100:
+                    raise
+                fields = "id,name,status"
+                body = await meta_service._graph("GET", f"{owner.page_id}/leadgen_forms", {**params, "fields": fields})
         if not isinstance(body.get("data"), list):
             raise ValueError("Meta did not return a Form list")
         for item in body["data"]:
@@ -71,7 +77,9 @@ async def graph_forms(owner):
                     if key and len(key) <= 150:
                         questions.append({"key": key, "label": str(q.get("label") or key)[:200]})
                 forms[fid] = {"id": fid, "name": str(item.get("name") or fid)[:150],
-                              "status": str(item.get("status") or "UNKNOWN")[:30], "questions": questions}
+                              "status": str(item.get("status") or "UNKNOWN")[:30], "questions": questions,
+                              "leads_count": item.get("leads_count") if type(item.get("leads_count")) is int else None,
+                              "expired_leads_count": item.get("expired_leads_count") if type(item.get("expired_leads_count")) is int else None}
         after = next_cursor(body)
         if not after:
             return list(forms.values())
@@ -114,7 +122,7 @@ async def enqueue(owner, period, actor_id=None, *, kind="manual", form_id=None):
     cutoff = now - timedelta(days=RANGES[period]) if RANGES[period] else None
     if kind == "automatic":
         # Future-only setup must never silently become a historical import.
-        bounds = [x for x in (cutoff, owner.form_enabled_at, owner.connected_at,
+        bounds = [x for x in (cutoff, owner.connected_at,
                               owner.tenant.integrations.facebook.meta_epoch_at) if x]
         cutoff = max(x.replace(tzinfo=None) for x in bounds)
     version = auth.connection_version(owner)
@@ -214,7 +222,8 @@ async def step(job):
         if not date:
             counts["failed"] += 1
             continue
-        if date > job["upper_bound"] or (job.get("cutoff") and date < job["cutoff"]):
+        enabled_at = auth.form_enabled_since(owner, fid) if job["kind"] == "automatic" else None
+        if date > job["upper_bound"] or (job.get("cutoff") and date < job["cutoff"]) or (enabled_at and date < enabled_at.replace(tzinfo=None)):
             counts["skipped"] += 1
             continue
         dto = FacebookAdapter().parse_payload({**item, "form_id": fid, "page_id": owner.page_id}, job["tenant_id"])

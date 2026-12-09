@@ -31,6 +31,7 @@ interface SidebarProps {
   onOpenProfile?: () => void;
   /** Phones and tablets: the menu is a drawer that slides in over the page. */
   mobileOpen?: boolean;
+  desktopOpen?: boolean;
   onCloseMobile?: () => void;
 }
 
@@ -43,11 +44,11 @@ const NAV_ITEMS = [
   { id: 'invoices', label: 'Invoices & Bills', icon: Receipt },
   { id: 'team', label: 'Users & Permissions', icon: UserPlus },
   { id: 'settings', label: 'API Settings', icon: Settings },
-  { id: 'support', label: 'Support Centre', icon: Headphones },
   { id: 'audit', label: 'Security & Audit Log', icon: ShieldCheck },
   { id: 'products', label: 'Products Master', icon: Package },
   { id: 'company_masters', label: 'CRM Masters', icon: Sliders },
   { id: 'global_masters', label: 'Global Masters', icon: Globe },
+  { id: 'support', label: 'Support Centre', icon: Headphones },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -59,6 +60,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
   onOpenProfile,
   mobileOpen = false,
+  desktopOpen = true,
   onCloseMobile,
 }) => {
   const isSuperAdmin = currentUser.role === 'super_admin';
@@ -105,9 +107,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside
+      id="workspace-sidebar"
       className={`w-72 max-w-[85vw] bg-slate-900 border-r border-slate-800 text-slate-100 flex flex-col justify-between shrink-0 h-screen shadow-2xl select-none
         fixed inset-y-0 left-0 z-50 transform transition-[transform,visibility] duration-200 ease-out
-        lg:sticky lg:top-0 lg:z-40 lg:translate-x-0 lg:visible ${mobileOpen ? 'translate-x-0 visible' : '-translate-x-full invisible'}`}
+        lg:sticky lg:top-0 lg:z-40 lg:translate-x-0 lg:visible ${desktopOpen ? 'lg:flex' : 'lg:hidden'} ${mobileOpen ? 'translate-x-0 visible' : '-translate-x-full invisible'}`}
     >
       {/* Top: Logo & Company Workspace */}
       <div className="p-5 border-b border-slate-800/80 relative">

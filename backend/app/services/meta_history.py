@@ -160,7 +160,12 @@ async def step(job):
     job["form_revision"] = owner.form_revision
     index = job["form_index"]
     if index >= len(job["forms"]):
-        await finish(job, "partial" if job["failed"] else "completed")
+        await finish(job, "partial" if job["failed"] else "completed",
+                     "Some records could not be imported. Review the failed count." if job["failed"] else None)
+        if job["failed"]:
+            from app.services.support_service import capture
+            await capture(job["tenant_id"], origin="integration", category="functional", event="meta_history_records_rejected",
+                          module="meta", resource_id=job["page_id"])
         return
     fid = job["forms"][index]
     if not auth.form_allowed(owner, fid):
@@ -203,8 +208,12 @@ async def step(job):
         dto.facebook_form_name = auth.form_name(owner, fid)
         dto.facebook_submitted_at = date
         # Shared ingestion claims protect against concurrent webhook and history imports.
-        _, duplicate = await process_and_save_lead(dto, actor_id=job.get("actor_id"),
-            actor_name="Meta historical sync" if job["kind"] == "manual" else "Meta reconciliation")
+        try:
+            _, duplicate = await process_and_save_lead(dto, actor_id=job.get("actor_id"),
+                actor_name="Meta historical sync" if job["kind"] == "manual" else "Meta reconciliation")
+        except ValueError:
+            counts["failed"] += 1
+            continue
         counts["duplicates" if duplicate else "imported"] += 1
     now = datetime.utcnow()
     await jobs().update_one({"_id": job["_id"], "lease": job["lease"]},

@@ -680,3 +680,71 @@ async def test_form_selection_and_all_history_are_scoped_and_paginated(world, cl
     assert again["duplicates"] == 2 and again["imported"] == 0
     assert await Lead.find({"tenant_id": str(world.tenant_a.id)}).count() == 2
     await root_client.aclose()
+
+
+async def test_form_mapping_and_automatic_recovery_are_tenant_scoped(world, monkeypatch):
+    from datetime import timedelta
+    from app.models.product import Product
+    from app.models.user import User
+    from app.services import meta_history, meta_page_registry, meta_authorization
+    from app.services.meta_form_mapping import apply
+    from app.services.adapters.facebook import FacebookAdapter
+
+    fake = FakeMeta(monkeypatch)
+    root_client, root = await platform_admin()
+    await configure_platform(root_client, root)
+    admin = world.admin_a
+    tid = str(world.tenant_a.id)
+    product = await Product(tenant_id=tid, name="Residential Property").insert()
+    foreign = await Product(tenant_id=str(world.tenant_b.id), name="Other Product").insert()
+    staff = await User.find_one({"tenant_id": tid, "email": "staff1@alpha.example"})
+    assert (await connect_page(admin, "1001", configure=False)).status_code == 200
+    original = fake.graph
+
+    async def graph(method, path, params=None):
+        if path == "1001/leadgen_forms":
+            return {"data": [{"id": "77", "name": "Main Enquiry", "status": "ACTIVE",
+                              "questions": [{"key": "customer_email", "label": "Your email"},
+                                            {"key": "requirements", "label": "Your requirements"}]}]}
+        if path == "77/leads":
+            now = datetime.now(timezone.utc)
+            return {"data": [
+                {"id": "82001", "form_id": "77", "created_time": (now - timedelta(days=1)).isoformat(),
+                 "field_data": [{"name": "customer_email", "values": ["old@example.com"]}]},
+                {"id": "82002", "form_id": "77", "created_time": (now - timedelta(seconds=1)).isoformat(),
+                 "field_data": [{"name": "customer_email", "values": ["new@example.com"]},
+                                {"name": "requirements", "values": ["Need site visit"]}]},
+                {"id": "82003", "form_id": "77", "created_time": (now - timedelta(seconds=1)).isoformat(), "field_data": []}
+            ]}
+        return await original(method, path, params)
+
+    monkeypatch.setattr("app.services.meta_service._graph", graph)
+    path = "/api/v1/meta/pages/1001/forms"
+    invalid = await admin.put(path, json={"form_ids": ["77"], "mappings": {"77": {"product_id": str(foreign.id)}}})
+    assert invalid.status_code == 400
+    invalid = await admin.put(path, json={"form_ids": ["77"], "mappings": {"77": {"fields": {"email": "not_a_question"}}}})
+    assert invalid.status_code == 400
+    saved = await admin.put(path, json={"form_ids": ["77"], "auto_reconcile": True,
+        "mappings": {"77": {"product_id": str(product.id), "assignee_id": str(staff.id),
+                              "fields": {"email": "customer_email", "inquiry_message": "requirements"}}}})
+    assert saved.status_code == 200, saved.text
+    owner = await meta_authorization.authorized_page("1001")
+    row = await meta_page_registry.pages().find_one({"_id": "1001"})
+    assert row["selected_forms"][0]["mapping"]["product_id"] == str(product.id)
+    # Advance only the synthetic selection time for deterministic recovery coverage.
+    cutoff = datetime.utcnow() - timedelta(minutes=2)
+    await meta_page_registry.pages().update_one({"_id": "1001"}, {"$set": {
+        "connected_at": cutoff, "form_enabled_at": cutoff, "selected_forms.0.enabled_at": cutoff,
+        "next_history_sync_at": datetime.utcnow() - timedelta(seconds=1)}})
+    await meta_history.schedule_reconciliation()
+    for _ in range(3):
+        await meta_history.run_once()
+    status = (await admin.get("/api/v1/meta/pages/1001/history")).json()["jobs"][0]
+    assert status["kind"] == "automatic" and status["status"] == "partial", status
+    assert status["imported"] == 1 and status["skipped"] == 1 and status["failed"] == 1
+    lead = await Lead.find_one({"tenant_id": tid})
+    assert lead.email == "new@example.com" and lead.product_inquired == "Residential Property"
+    assert lead.assigned_to_user_id == str(staff.id) and lead.inquiry_message == "Need site visit"
+    assert lead.facebook_form_name == "Main Enquiry"
+    assert await Lead.find({"tenant_id": str(world.tenant_b.id)}).count() == 0
+    await root_client.aclose()

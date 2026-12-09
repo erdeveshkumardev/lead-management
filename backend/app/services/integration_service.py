@@ -184,6 +184,10 @@ async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_
         dto = FacebookAdapter().parse_payload(lead_obj, tenant_id)
         dto.facebook_page_id = tenant.page_id
         dto.facebook_page_name = tenant.page_name
+        dto.facebook_form_id = str(lead_obj.get("form_id") or "") or None
+        dto.facebook_form_name = meta_authorization.form_name(tenant, dto.facebook_form_id)
+        if lead_obj.get("created_time"):
+            dto.facebook_submitted_at = created_at
         lead, is_dup = await process_and_save_lead(dto,
             actor_id=actor_id, actor_name=actor_name or "Meta integration", auto_assign=auto_assign)
         await record_health(tenant, "healthy")

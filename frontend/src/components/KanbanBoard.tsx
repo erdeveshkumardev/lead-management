@@ -64,6 +64,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   const [isCompact, setIsCompact] = useState<boolean>(true);
 
   // Filter States: Date Range & CRM Lead Category (Hot, Warm, Cold)
+  const [formSearch, setFormSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'HOT' | 'WARM' | 'COLD'>('all');
   const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'last_7_days' | 'last_30_days' | 'custom'>('all');
   const [customStartDate, setCustomStartDate] = useState<string>('');
@@ -122,6 +123,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
 
   // Combined Date & Category Filtering Predicate
   const filterLead = (lead: Lead) => {
+    if (formSearch.trim() && ![lead.facebook_form_name, lead.facebook_form_id, lead.facebook_page_name, lead.facebook_page_id, lead.custom_fields?.facebook_form_id].some(v=>String(v||'').toLowerCase().includes(formSearch.trim().toLowerCase()))) return false;
     // 1. Category Filter
     if (categoryFilter !== 'all') {
       const cat = (lead.category || 'WARM').toUpperCase();
@@ -413,12 +415,14 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
             </button>
           </div>
 
+          <input type="search" maxLength={100} aria-label="Filter displayed cards by Facebook Page or Form" placeholder="Page / Form search" value={formSearch} onChange={e=>setFormSearch(e.target.value)} className="w-40 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-400"/>
           {/* Reset Filter Button */}
-          {(dateFilter !== 'all' || categoryFilter !== 'all') && (
+          {(dateFilter !== 'all' || categoryFilter !== 'all' || !!formSearch) && (
             <button
               onClick={() => {
                 setDateFilter('all');
                 setCategoryFilter('all');
+                setFormSearch('');
                 setCustomStartDate('');
                 setCustomEndDate('');
                 setShowCustomPicker(false);

@@ -346,7 +346,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
 
         {/* Stage Selector Bar */}
         <div className="px-4 sm:px-6 py-2.5 bg-slate-100/60 border-b border-slate-200 flex items-center justify-between gap-3 overflow-x-auto text-xs shrink-0">
-          <span className="font-semibold text-slate-500 shrink-0">Pipeline Stage:</span>
+          <span className="font-semibold text-slate-500 shrink-0">Status:</span>
           <div className="flex gap-1.5">
             {stageOptions.map((st) => (
               <button

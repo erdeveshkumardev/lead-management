@@ -44,18 +44,34 @@ async def graph_forms(owner):
     token = decrypt_str(owner.encrypted_token)
     forms = {}
     cursor = None
+    fields = "id,name,status,questions"
     for _ in range(100):
-        params = {"fields": "id,name,status", "limit": 100, "access_token": token}
+        params = {"fields": fields, "limit": 100, "access_token": token}
         if cursor:
             params["after"] = cursor
-        body = await meta_service._graph("GET", f"{owner.page_id}/leadgen_forms", params)
+        try:
+            body = await meta_service._graph("GET", f"{owner.page_id}/leadgen_forms", params)
+        except meta_service.MetaError as exc:
+            if exc.code != 100 or fields == "id,name,status":
+                raise
+            fields = "id,name,status"
+            body = await meta_service._graph("GET", f"{owner.page_id}/leadgen_forms", {**params, "fields": fields})
         if not isinstance(body.get("data"), list):
             raise ValueError("Meta did not return a Form list")
         for item in body["data"]:
             if isinstance(item, dict) and numeric(str(item.get("id") or "")):
                 fid = str(item["id"])
+                questions = []
+                for q in (item.get("questions") or [])[:100] if isinstance(item.get("questions"), list) else []:
+                    if not isinstance(q, dict):
+                        continue
+                    key = str(q.get("key") or q.get("type") or "").strip().lower()
+                    if key == "phone":
+                        key = "phone_number"
+                    if key and len(key) <= 150:
+                        questions.append({"key": key, "label": str(q.get("label") or key)[:200]})
                 forms[fid] = {"id": fid, "name": str(item.get("name") or fid)[:150],
-                              "status": str(item.get("status") or "UNKNOWN")[:30]}
+                              "status": str(item.get("status") or "UNKNOWN")[:30], "questions": questions}
         after = next_cursor(body)
         if not after:
             return list(forms.values())
@@ -208,8 +224,10 @@ async def step(job):
         dto.facebook_form_name = auth.form_name(owner, fid)
         dto.facebook_submitted_at = date
         # Shared ingestion claims protect against concurrent webhook and history imports.
+        from app.services.meta_form_mapping import apply
         try:
-            _, duplicate = await process_and_save_lead(dto, actor_id=job.get("actor_id"),
+            assignee = await apply(owner, dto, item)
+            _, duplicate = await process_and_save_lead(dto, actor_id=job.get("actor_id"), assignee=assignee,
                 actor_name="Meta historical sync" if job["kind"] == "manual" else "Meta reconciliation")
         except ValueError:
             counts["failed"] += 1

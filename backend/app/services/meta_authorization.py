@@ -81,16 +81,21 @@ def form_name(owner, form_id):
     return next((f["name"] for f in (owner.selected_forms or []) if f["id"] == str(form_id or "")), None)
 
 
-def event_after_connection(owner, event_time):
+def form_enabled_since(owner, form_id):
+    record = next((f for f in (owner.selected_forms or []) if f["id"] == str(form_id or "")), {})
+    return record.get("enabled_at") or owner.form_enabled_at
+
+
+def event_after_connection(owner, event_time, form_id=None):
     """Reject notifications created before the Page connection or workspace reactivation."""
     if isinstance(owner, AuthorizedPage):
         connected = owner.connected_at
         epoch_at = owner.tenant.integrations.facebook.meta_epoch_at
-        if owner.form_enabled_at:
-            enabled_at = owner.form_enabled_at
+        enabled_at = form_enabled_since(owner, form_id) if owner.form_mode == "selected" else None
+        if enabled_at:
             if enabled_at.tzinfo is None:
                 enabled_at = enabled_at.replace(tzinfo=timezone.utc)
-            if epoch_at is None or enabled_at.timestamp() > epoch_at.replace(tzinfo=timezone.utc).timestamp():
+            if epoch_at is None or enabled_at.timestamp() > (epoch_at if epoch_at.tzinfo else epoch_at.replace(tzinfo=timezone.utc)).timestamp():
                 epoch_at = enabled_at
     else:
         connected = owner.integrations.facebook.last_sync_at
@@ -120,7 +125,7 @@ async def authorized_raw(raw, tenant_id=None):
         return None
     return owner if (connection_version(owner) == raw.connection_version
                      and form_allowed(owner, raw.form_id)
-                     and event_after_connection(owner, raw.event_time)) else None
+                     and event_after_connection(owner, raw.event_time, raw.form_id)) else None
 
 
 async def authorized_manual(tenant_id, page_id, token):

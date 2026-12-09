@@ -200,10 +200,11 @@ async def process_and_save_lead(
     auto_assign: bool = False,
     assignee: Optional[Tuple[str, str]] = None,
     notify: bool = True,
+    email_notify: bool = True,
 ) -> Tuple[Lead, bool]:
     async with _ingestion_claims(dto):
         return await asyncio.wait_for(_process_and_save_lead(dto, actor_id=actor_id, actor_name=actor_name,
-            auto_assign=auto_assign, assignee=assignee, notify=notify), timeout=60)
+            auto_assign=auto_assign, assignee=assignee, notify=notify, email_notify=email_notify), timeout=60)
 
 
 async def _process_and_save_lead(
@@ -213,6 +214,7 @@ async def _process_and_save_lead(
     auto_assign: bool = False,
     assignee: Optional[Tuple[str, str]] = None,
     notify: bool = True,
+    email_notify: bool = True,
 ) -> Tuple[Lead, bool]:
     """
     New leads start in the Unassigned (open pool) state; a manager / administrator assigns them.
@@ -310,6 +312,13 @@ async def _process_and_save_lead(
             performed_by_name="Rule Engine",
         ))
     await lead.insert()
+    if notify and email_notify:
+        # Delivery is decoupled from ingestion; an unavailable mail queue cannot reject a saved lead.
+        from app.services.lead_email import enqueue
+        try:
+            await asyncio.wait_for(enqueue(lead), timeout=2)
+        except Exception as exc:
+            logger.warning("Could not queue new lead e-mail (%s)", type(exc).__name__)
     logger.info("Created lead %s (source=%s) assigned to %s", lead.id, lead.source, agent_id)
     if notify:
         publish_lead_summary("lead_created", lead)

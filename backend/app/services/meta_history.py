@@ -108,7 +108,7 @@ async def enqueue(owner, period, actor_id=None, *, kind="manual", form_id=None):
         {"$set": {"status": "cancelled", "error": "Page authorization or Form selection changed.",
                   "finished_at": now, "expires_at": now + timedelta(days=30)}, "$unset": {"active_key": "", "lease": ""}})
     doc = {"_id": uuid4().hex, "tenant_id": str(owner.id), "page_id": owner.page_id,
-           "active_key": active, "version": version, "period": period, "kind": kind,
+           "active_key": active, "version": version, "generation": owner.generation, "form_revision": owner.form_revision, "period": period, "kind": kind,
            "actor_id": actor_id, "forms": forms, "forms_total": len(forms), "form_index": 0,
            "cursor": None, "cutoff": cutoff, "upper_bound": now, "status": "queued",
            "next_run_at": now, "lease_until": now, "attempts": 0,
@@ -131,7 +131,7 @@ async def finish(job, status, error=None):
                   "expires_at": now + timedelta(days=30)}, "$unset": {"active_key": "", "lease": ""}})
     if status in ("completed", "partial"):
         await registry.pages().update_one({"_id": job["page_id"], "tenant_id": job["tenant_id"],
-            "form_revision": job.get("form_revision")}, {"$set": {"last_history_sync_at": now}})
+            "generation": job.get("generation"), "form_revision": job.get("form_revision")}, {"$set": {"last_history_sync_at": now}})
 
 
 async def valid_owner(job):
@@ -260,12 +260,16 @@ async def schedule_reconciliation(limit=4):
             {"$set": {"next_history_sync_at": now + timedelta(hours=6)}})
         if not claimed.modified_count:
             continue
-        owner = await auth.authorized_page(row["_id"])
-        if owner and str(owner.id) == row["tenant_id"] and owner.form_revision == row.get("form_revision"):
-            try:
-                await enqueue(owner, "7", kind="automatic")
-            except HTTPException:
-                pass
+        try:
+            async with registry.tenant_operation(row["tenant_id"]):
+                async with registry.page_operation(row["_id"]):
+                    owner = await auth.authorized_page(row["_id"])
+                    current = await registry.pages().find_one({"_id": row["_id"], "tenant_id": row["tenant_id"],
+                        "generation": row["generation"], "form_revision": row.get("form_revision"), "auto_reconcile": True})
+                    if current and owner and str(owner.id) == row["tenant_id"]:
+                        await enqueue(owner, "7", kind="automatic")
+        except HTTPException:
+            pass
 
 
 async def worker_loop(stop):

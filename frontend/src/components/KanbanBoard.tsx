@@ -26,7 +26,6 @@ interface KanbanBoardProps {
   onLeadClick: (lead: Lead) => void;
   onConvertToBill: (lead: Lead) => void;
   onMoveStage: (leadId: string, currentStage: string, nextStage: string) => void;
-  onUpdateCategory?: (leadId: string, category: string) => void;
   onOpenStagesModal?: () => void;
   /** May move leads between stages and change their category (default: yes). The server checks it too. */
   canEdit?: boolean;
@@ -51,7 +50,6 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   onLeadClick,
   onConvertToBill,
   onMoveStage,
-  onUpdateCategory,
   onOpenStagesModal,
   canEdit = true,
   canBill = true,
@@ -240,7 +238,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
             <MoveHorizontal className="h-3.5 w-3.5" />
           </div>
           <span className="font-semibold text-slate-800 text-[11px] sm:text-xs">
-            Drag & Drop Active: <span className="text-slate-500 font-normal">Card ko pakad kar kisi bhi stage me drop karein.</span>
+            Drag & Drop Active: <span className="text-slate-500 font-normal">Drag a lead card and drop it into any pipeline stage.</span>
           </span>
         </div>
 
@@ -673,19 +671,6 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
 
                           {/* Category Switcher, Stage Selector & Move Right Arrow */}
                           <div className={`flex items-center gap-1 ${canEdit ? '' : 'hidden'}`}>
-                            <select
-                              value={(lead.category || 'WARM').toUpperCase()}
-                              onChange={(e) => {
-                                if (onUpdateCategory) onUpdateCategory(leadId, e.target.value);
-                              }}
-                              className="text-[10px] font-bold bg-slate-50 hover:bg-slate-100 text-slate-700 rounded px-1.5 py-0.5 border border-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
-                              title="Change Lead Category (Hot / Warm / Cold)"
-                            >
-                              <option value="HOT">🔥 Hot</option>
-                              <option value="WARM">☀️ Warm</option>
-                              <option value="COLD">❄️ Cold</option>
-                            </select>
-
                             <select
                               value={stg.id}
                               onChange={(e) => {

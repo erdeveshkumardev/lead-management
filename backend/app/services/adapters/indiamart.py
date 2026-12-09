@@ -1,6 +1,6 @@
 from typing import Any, Dict, List
 
-from app.services.adapters.base import BaseLeadAdapter, StandardLeadDTO, first_value
+from app.services.adapters.base import BaseLeadAdapter, StandardLeadDTO, first_value, parse_enquiry_time
 
 
 def extract_indiamart_records(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -29,6 +29,7 @@ class IndiaMARTAdapter(BaseLeadAdapter):
         return StandardLeadDTO(
             tenant_id=tenant_id,
             source="indiamart",
+            enquiry_at=parse_enquiry_time(first_value(d, "QUERY_TIME"), assume_ist=True),
             source_lead_id=first_value(d, "UNIQUE_QUERY_ID", "QUERY_ID", "query_id"),
             full_name=first_value(d, "SENDER_NAME", "SENDERNAME", "sender_name", "name", "full_name") or "IndiaMART Buyer",
             phone=first_value(d, "SENDER_MOBILE", "MOB", "mobile", "phone", "phone_number", "SENDER_MOBILE_ALT") or "",

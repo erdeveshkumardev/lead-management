@@ -5,7 +5,7 @@ import { leadKey, onLeadStreamEvent } from '../utils/leadEvents';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { gstinProblem, normalizeGstin } from '../utils/gst';
 import { safeHttpsUrl, WHATSAPP_HOSTS } from '../utils/links';
-import { formatIndianDate, formatIndianDateTime } from '../utils/dateUtils';
+import { formatIndianDateTime, formatFullIndianTimestamp, getEnquiryTimestamp } from '../utils/dateUtils';
 import { 
   Users, 
   Search, 
@@ -40,7 +40,6 @@ interface LeadsPageProps {
   stages?: PipelineStage[];
   onLeadClick: (lead: Lead) => void;
   onConvertToBill: (lead: Lead) => void;
-  onUpdateCategory?: (leadId: string, category: string) => void;
   onMoveStage?: (leadId: string, currentStage: string, nextStage: string) => void;
 }
 
@@ -60,7 +59,6 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
   stages,
   onLeadClick,
   onConvertToBill,
-  onUpdateCategory,
   onMoveStage
 }) => {
   const [leads, setLeads] = useState<Lead[]>([]);
@@ -398,19 +396,6 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
     setNotice({ type: 'success', text: `${lead.full_name} has been restored.` });
     loadRecycleBin();
     loadLeads();
-  };
-
-  const handleCategoryChange = async (leadId: string, newCat: string) => {
-    setLeads((prev) => prev.map((l) => (l._id === leadId || l.id === leadId ? { ...l, category: newCat } : l)));
-    if (onUpdateCategory) {
-      onUpdateCategory(leadId, newCat);
-      return;
-    }
-    const res = await api.updateLeadCategory(leadId, newCat);
-    if (isApiError(res)) {
-      setNotice({ type: 'error', text: apiMessage(res, 'The category could not be changed.') });
-      loadLeads();
-    }
   };
 
   const handleStageChange = async (leadId: string, currentStage: string, nextStage: string) => {
@@ -956,6 +941,8 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                   <th className="p-3.5">Phone & Email</th>
                   <th scope="col" className="p-3.5 whitespace-nowrap">Lead Details</th>
                   <th className="p-3.5">Lead Source</th>
+                  <th className="p-3.5 whitespace-nowrap">Enquiry Date (IST)</th>
+                  <th className="p-3.5 whitespace-nowrap">Created Date (IST)</th>
                   <th className="p-3.5">Category (Hot/Cold)</th>
                   <th className="p-3.5">Assigned Staff</th>
                   <th className="p-3.5">Next Follow-up</th>
@@ -984,11 +971,6 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                           <div className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
                             <Building2 className="h-3 w-3 text-slate-400" />
                             <span>{l.company_name}</span>
-                          </div>
-                        )}
-                        {l.created_at && (
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            {formatIndianDate(l.created_at)}
                           </div>
                         )}
                       </td>
@@ -1021,22 +1003,11 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                         <FacebookPageLabel lead={l} />
                       </td>
 
-                      {/* Category (Hot, Warm, Cold) with Quick Dropdown */}
-                      <td className="p-3.5" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center gap-1.5">
-                          {getCategoryBadge(l.category)}
-                          <select
-                            value={(l.category || 'WARM').toUpperCase()}
-                            disabled={!canEdit}
-                            onChange={(e) => handleCategoryChange(leadId, e.target.value)}
-                            className="text-[10px] font-bold bg-slate-50 hover:bg-slate-100 text-slate-700 rounded px-1.5 py-0.5 border border-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
-                            title="Update Category"
-                          >
-                            <option value="HOT">🔥 Hot</option>
-                            <option value="WARM">☀️ Warm</option>
-                            <option value="COLD">❄️ Cold</option>
-                          </select>
-                        </div>
+                      <td className="p-3.5 whitespace-nowrap text-slate-700">{formatFullIndianTimestamp(getEnquiryTimestamp(l))}</td>
+                      <td className="p-3.5 whitespace-nowrap text-slate-700">{formatFullIndianTimestamp(l.created_at)}</td>
+                      {/* Category is changed in the lead activity popup only. */}
+                      <td className="p-3.5">
+                        <button type="button" onClick={(e) => { e.stopPropagation(); onLeadClick(l); }} title="Open lead popup to view or change category" className="rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500">{getCategoryBadge(l.category)}</button>
                       </td>
 
                       {/* Assigned Staff (with 1-Click Dropdown for Admin/Manager) */}
@@ -1050,7 +1021,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                           >
                             <option value="unassigned">⚠️ Unassigned</option>
                             {teamMembers
-                              .filter((m) => m.role !== 'company_admin' && m.role !== 'super_admin')
+                              .filter((m) => m.role !== 'super_admin' && (m.role !== 'company_admin' || m._id === l.assigned_to_user_id))
                               .map((m) => (
                                 <option key={m._id} value={m._id}>
                                   👤 {m.full_name}
@@ -1521,10 +1492,10 @@ function LeadQuickDetails({ leadId, onClose }: { leadId: string; onClose: () => 
     ['GSTIN', lead.gstin],
     ['Product inquired', lead.product_inquired],
     ['Assigned to', lead.assigned_to_user_name || 'Unassigned'],
-    ['Created on', lead.created_at ? formatIndianDate(lead.created_at) : ''],
+    ['Enquiry date', formatFullIndianTimestamp(getEnquiryTimestamp(lead))],
+    ['Created date', formatFullIndianTimestamp(lead.created_at)],
     ['Facebook Page', lead.facebook_page_name || lead.facebook_page_id],
     ['Facebook Form', lead.facebook_form_name || lead.facebook_form_id],
-    ['Submitted on', lead.facebook_submitted_at ? formatIndianDateTime(lead.facebook_submitted_at, false) : ''],
   ] : [];
   const additional = Object.entries(lead?.custom_fields || {}).filter(([, value]) =>
     value != null && displayValue(value).trim() !== '');

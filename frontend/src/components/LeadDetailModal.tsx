@@ -420,7 +420,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
               >
                 <option value="unassigned" style={{ color: '#0f172a', backgroundColor: '#ffffff' }}>-- Unassign / Open Pool --</option>
                 {teamMembers
-                  .filter((member) => member.role !== 'company_admin' && member.role !== 'super_admin')
+                  .filter((member) => member.role !== 'super_admin' && (member.role !== 'company_admin' || member._id === lead.assigned_to_user_id))
                   .map((member) => (
                     <option key={member._id} value={member._id} style={{ color: '#0f172a', backgroundColor: '#ffffff' }}>
                       {member.full_name} ({member.designation || member.role.replace('_', ' ').toUpperCase()})

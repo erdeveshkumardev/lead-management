@@ -30,7 +30,7 @@ import {
   LiveAlertPrefs, desktopNotificationState, formatSourceLabel, loadLiveAlertPrefs,
   playLeadChime, requestDesktopNotificationPermission, saveLiveAlertPrefs, showDesktopLeadNotification,
 } from './utils/leadNotifications';
-import { Zap, X, CheckCircle2, Sliders, ShieldCheck, Bell, ChevronRight, AlertCircle, LogOut, Loader2, Menu, Volume2, VolumeX, Radio, Facebook } from 'lucide-react';
+import { Zap, X, CheckCircle2, Sliders, ShieldCheck, Bell, ChevronRight, AlertCircle, LogOut, Loader2, Menu, Volume2, VolumeX, Facebook } from 'lucide-react';
 
 /** Reads the one-time token from a "#/reset-password?token=…" link (the part after # never reaches a server). */
 const readResetToken = (): string | null => {
@@ -96,6 +96,7 @@ export function App() {
   const [showStagesModal, setShowStagesModal] = useState<boolean>(false);
   const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false); // phones / tablets: the menu is a drawer
+  const [desktopNavOpen, setDesktopNavOpen] = useState(true);
   const signedInUserId = session?.user?.id;
   useEffect(() => {
     setMobileNavOpen(false); // a new sign-in always starts with the menu closed
@@ -344,24 +345,7 @@ export function App() {
     loadFollowUpSummary();
   };
 
-  const handleUpdateCategory = async (leadId: string, category: string) => {
-    setKanbanData((prev) => {
-      const nextData = { ...prev };
-      for (const [stgId, leadList] of Object.entries(nextData)) {
-        const idx = (leadList || []).findIndex((l) => (l._id === leadId || l.id === leadId));
-        if (idx !== -1) {
-          const updated = { ...leadList[idx], category };
-          nextData[stgId] = leadList.map((l, i) => (i === idx ? updated : l));
-          break;
-        }
-      }
-      return nextData;
-    });
 
-    const res = await api.updateLeadCategory(leadId, category);
-    if (isApiError(res)) setToast(apiMessage(res, 'The category could not be changed.'));
-    loadKanban();
-  };
 
   // Test-lead simulator: goes through the authenticated API. The public webhook URLs need a secret
   // token that the browser never holds, so they cannot be called from here any more.
@@ -469,6 +453,7 @@ export function App() {
         onLogout={handleLogout}
         onOpenProfile={() => setShowProfileModal(true)}
         mobileOpen={mobileNavOpen}
+        desktopOpen={desktopNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
       />
       {mobileNavOpen && (
@@ -485,12 +470,15 @@ export function App() {
         <header className="h-14 border-b border-slate-800 bg-slate-900/80 px-3 sm:px-6 flex items-center justify-between shrink-0 backdrop-blur-md z-30">
           <button
             type="button"
-            onClick={() => setMobileNavOpen(true)}
-            aria-label="Open menu"
+            onClick={() => setMobileNavOpen((v) => !v)}
+            aria-label={mobileNavOpen ? "Hide menu" : "Show menu"}
+            aria-expanded={mobileNavOpen}
+            aria-controls="workspace-sidebar"
             className="lg:hidden mr-2 p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 text-slate-200 transition-colors shrink-0"
           >
             <Menu className="h-4 w-4" />
           </button>
+          <button type="button" onClick={() => setDesktopNavOpen((v) => !v)} aria-label={desktopNavOpen ? "Hide menu" : "Show menu"} title={desktopNavOpen ? "Hide menu" : "Show menu"} aria-expanded={desktopNavOpen} aria-controls="workspace-sidebar" className="hidden lg:inline-flex mr-2 p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 text-slate-200 shrink-0"><Menu className="h-4 w-4" /></button>
           <div className="flex-1" />
 
           {/* Quick Action Badges */}
@@ -538,17 +526,6 @@ export function App() {
             {/* Live Lead Stream & Desktop Alert Controls */}
             {!isSuperAdmin && !gated && (
               <div className="relative flex items-center gap-1.5">
-                {desktopPerm === 'default' && (
-                  <button
-                    type="button"
-                    onClick={handleEnableDesktopAlerts}
-                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold shadow-sm transition-colors cursor-pointer"
-                    title="Allow browser push notifications for new leads"
-                  >
-                    <Bell className="h-3 w-3" />
-                    <span>Enable Push</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -556,22 +533,29 @@ export function App() {
                     setShowLiveMenu((v) => !v);
                   }}
                   className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 text-slate-200 text-[11px] font-bold transition-colors cursor-pointer"
-                  title="Real-time lead updates & push alerts"
+                  aria-label="Notifications"
+                  aria-expanded={showLiveMenu}
+                  title="Notifications and follow-up alerts"
                 >
-                  <span className={`h-2 w-2 rounded-full ${liveConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
-                  <Radio className="h-3.5 w-3.5 text-slate-300 hidden sm:inline" />
-                  <span className="hidden md:inline">{liveConnected ? 'Live' : 'Connecting'}</span>
+                  <Bell className="h-4 w-4" />
+                  {(followUpSummary.today_count + followUpSummary.overdue_count > 0) && (
+                    <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] text-white">{followUpSummary.today_count + followUpSummary.overdue_count}</span>
+                  )}
                 </button>
                 {showLiveMenu && (
                   <>
                     <div className="fixed inset-0 z-40" onClick={() => setShowLiveMenu(false)} aria-hidden="true" />
                     <div className="absolute right-0 top-full mt-2 w-72 rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl p-3.5 z-50 space-y-2.5 text-xs whitespace-normal text-left">
                       <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                        <span className="font-bold text-white">Real-time Lead Alerts</span>
+                        <span className="font-bold text-white">Notifications</span>
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${liveConnected ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
                           {liveConnected ? 'Connected' : 'Reconnecting'}
                         </span>
                       </div>
+                      <button type="button" onClick={() => { setCurrentTab('leads'); setShowLiveMenu(false); }} className="w-full rounded-xl bg-slate-800/70 hover:bg-slate-800 p-2.5 text-left text-slate-200">
+                        <span className="block font-bold">Follow-up reminders</span>
+                        <span className="block mt-1 text-[11px] text-slate-400">{followUpSummary.today_count} due today · {followUpSummary.overdue_count} overdue</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => updateAlertPrefs({ sound: !alertPrefs.sound })}
@@ -618,24 +602,6 @@ export function App() {
                   </>
                 )}
               </div>
-            )}
-
-            {/* Notification Bell (Follow-up Alerts) */}
-            {!isSuperAdmin && !gated && (
-              <button
-                onClick={() => setCurrentTab('leads')}
-                className="relative p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 text-slate-200 transition-colors cursor-pointer"
-                title={`${followUpSummary.today_count} Today, ${followUpSummary.overdue_count} Overdue Follow-ups`}
-              >
-                <Bell className="h-4 w-4" />
-                {(followUpSummary.today_count > 0 || followUpSummary.overdue_count > 0) && (
-                  <span className={`absolute -top-1 -right-1 h-4 min-w-[16px] px-1 rounded-full text-[10px] font-black flex items-center justify-center text-white ${
-                    followUpSummary.overdue_count > 0 ? 'bg-rose-600 animate-pulse' : 'bg-amber-500'
-                  }`}>
-                    {followUpSummary.today_count + followUpSummary.overdue_count}
-                  </span>
-                )}
-              </button>
             )}
 
             {/* User Profile Pill */}
@@ -746,7 +712,6 @@ export function App() {
                     onLeadClick={(lead) => setSelectedLeadForDetail(lead)}
                     onConvertToBill={(lead) => setSelectedLeadForBill(lead)}
                     onMoveStage={handleMoveStage}
-                    onUpdateCategory={handleUpdateCategory}
                     onOpenStagesModal={canManageStages ? () => setShowStagesModal(true) : undefined}
                     canEdit={can(currentUser, 'leads_create_edit')}
                     canBill={can(currentUser, 'billing_convert')}
@@ -761,7 +726,6 @@ export function App() {
                     stages={stages}
                     onLeadClick={(lead) => setSelectedLeadForDetail(lead)}
                     onConvertToBill={(lead) => setSelectedLeadForBill(lead)}
-                    onUpdateCategory={handleUpdateCategory}
                     onMoveStage={handleMoveStage}
                   />
                 )}

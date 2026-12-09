@@ -750,14 +750,14 @@ export const CommunicationSettingsTab: React.FC<CommunicationSettingsTabProps> =
             </span>
             <div className="bg-white p-3 rounded-xl border border-emerald-200 text-[11px] font-sans text-slate-800 leading-relaxed space-y-1">
               <p>🔔 <strong>LeadCRM Follow-up Reminder</strong></p>
-              <p>Namaste <strong>Rajesh Sharma</strong> Ji! 👋</p>
-              <p>Aapke paas aaj <strong>4 pending follow-up(s)</strong> hain jin par customer ko connect karna hai:</p>
+              <p>Hello <strong>Rajesh Sharma</strong>!</p>
+              <p>You have <strong>4 pending follow-ups</strong> to complete today:</p>
               <p className="font-mono text-[10px] text-slate-600 bg-slate-50 p-2 rounded border border-slate-200">
                 1. Suresh Patel (9876543210) - PHONE CALL<br />
                 2. Anita Mehra (9825012345) - WHATSAPP<br />
-                ... aur 2 aur leads
+                ... and 2 more leads
               </p>
-              <p className="text-emerald-700 font-semibold">👉 CRM Dashboard check karein: https://leadcrm.travistas.in</p>
+              <p className="text-emerald-700 font-semibold">Open the CRM dashboard to review your follow-ups.</p>
             </div>
           </div>
 

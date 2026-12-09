@@ -151,6 +151,7 @@ export interface Lead {
   facebook_form_id?: string;
   facebook_form_name?: string;
   facebook_submitted_at?: string;
+  enquiry_at?: string;
   facebook_page_name_current?: boolean;
   full_name: string;
   phone: string;

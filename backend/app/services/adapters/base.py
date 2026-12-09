@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
@@ -33,6 +33,7 @@ class StandardLeadDTO(BaseModel):
     facebook_form_id: Optional[str] = None
     facebook_form_name: Optional[str] = None
     facebook_submitted_at: Optional[datetime] = None
+    enquiry_at: Optional[datetime] = None
 
     full_name: str
     phone: str = ""
@@ -57,3 +58,31 @@ class BaseLeadAdapter(ABC):
     @abstractmethod
     def parse_payload(self, raw_data: Dict[str, Any], tenant_id: str) -> StandardLeadDTO:
         """Parse a third-party payload into the StandardLeadDTO."""
+
+
+def parse_enquiry_time(value, *, assume_ist=False):
+    """Parse explicit source timestamps; IndiaMART local times are IST. Never guess an unknown date."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        # A date without a clock time is insufficient for an enquiry timestamp.
+        if len(value) < 16:
+            return None
+    except ValueError:
+        dt = None
+        if assume_ist:
+            for fmt in ("%d-%b-%Y %H:%M:%S", "%d-%b-%Y%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+                try:
+                    dt = datetime.strptime(value, fmt)
+                    break
+                except ValueError:
+                    continue
+        if dt is None:
+            return None
+    if dt.tzinfo is None:
+        if not assume_ist:
+            return None
+        dt = dt.replace(tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    return dt.astimezone(timezone.utc).replace(tzinfo=None)

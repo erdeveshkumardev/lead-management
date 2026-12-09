@@ -1,6 +1,6 @@
 from typing import Any, Dict, List
 
-from app.services.adapters.base import BaseLeadAdapter, StandardLeadDTO
+from app.services.adapters.base import BaseLeadAdapter, StandardLeadDTO, parse_enquiry_time
 
 _STANDARD_KEYS = {"full_name", "name", "first_name", "last_name", "phone_number", "phone", "mobile",
                   "email", "company_name", "company", "city", "state", "message", "id", "created_time",
@@ -56,6 +56,7 @@ class FacebookAdapter(BaseLeadAdapter):
         return StandardLeadDTO(
             tenant_id=tenant_id,
             source="facebook",
+            enquiry_at=parse_enquiry_time(raw_data.get("created_time")),
             source_lead_id=str(raw_data.get("id") or raw_data.get("leadgen_id") or "") or None,
             full_name=name,
             phone=get("phone_number", "phone", "mobile"),

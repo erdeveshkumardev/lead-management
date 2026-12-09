@@ -37,6 +37,8 @@ INTEGRATION_PROVIDERS = ("indiamart", "facebook", "tradeindia", "justdial", "web
 async def ensure_indexes() -> None:
     db = get_db()
     specs = [
+        ("lead_email_jobs", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "lead_email_ttl"}),
+        ("lead_email_jobs", [("status", ASCENDING), ("next_run_at", ASCENDING), ("lease_until", ASCENDING)], {"name": "lead_email_due"}),
         ("meta_history_jobs", [("active_key", ASCENDING)], {"unique": True, "sparse": True, "name": "meta_history_active_page"}),
         ("meta_history_jobs", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0, "name": "meta_history_ttl"}),
         ("meta_history_jobs", [("tenant_id", ASCENDING), ("page_id", ASCENDING), ("created_at", DESCENDING)], {"name": "meta_history_recent"}),

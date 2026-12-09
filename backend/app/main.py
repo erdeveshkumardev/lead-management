@@ -37,16 +37,19 @@ async def lifespan(app: FastAPI):
     change_stream_task = None
     meta_worker_task = None
     meta_history_task = None
+    lead_email_task = None
     if not settings.is_test:
         from app.services.bootstrap import run_background_upgrades
         from app.services.realtime import watch_lead_changes
         from app.services.meta_worker import meta_worker_loop
         from app.services.meta_history import worker_loop as meta_history_loop
+        from app.services.lead_email import worker_loop as lead_email_loop
 
         upgrade_task = asyncio.create_task(run_background_upgrades())  # repairs of old data; never delays start-up
         change_stream_task = asyncio.create_task(watch_lead_changes(stop))
         meta_worker_task = asyncio.create_task(meta_worker_loop(stop))
         meta_history_task = asyncio.create_task(meta_history_loop(stop))
+        lead_email_task = asyncio.create_task(lead_email_loop(stop))
     logger.info("%s started (environment=%s)", settings.PROJECT_NAME, settings.ENVIRONMENT)
     try:
         yield
@@ -55,7 +58,7 @@ async def lifespan(app: FastAPI):
         from app.services.realtime import close_all as close_realtime_streams
 
         close_realtime_streams()
-        for task in (scheduler_task, upgrade_task, change_stream_task, meta_worker_task, meta_history_task):
+        for task in (scheduler_task, upgrade_task, change_stream_task, meta_worker_task, meta_history_task, lead_email_task):
             if task:
                 task.cancel()
                 with suppress(asyncio.CancelledError, Exception):

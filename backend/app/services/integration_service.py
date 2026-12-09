@@ -173,7 +173,7 @@ async def _ingest_authorized_meta_event(raw, tenant_id, *, actor_id=None, actor_
             created_at = datetime.fromisoformat(str(lead_obj["created_time"]).replace("Z", "+00:00"))
             if created_at.tzinfo is None:
                 created_at = created_at.replace(tzinfo=timezone.utc)
-            if not meta_authorization.event_after_connection(tenant, int(created_at.timestamp())):
+            if not meta_authorization.event_after_connection(tenant, int(created_at.timestamp()), raw.form_id):
                 raise ValueError("Lead predates this Page connection")
         tenant = await meta_authorization.authorized_raw(raw, tenant_id)
         if not tenant:

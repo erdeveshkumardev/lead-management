@@ -137,7 +137,9 @@ def _build_list_query(
     if term:
         pattern = {"$regex": safe_regex(term), "$options": "i"}
         query["$and"] = [{"$or": [{"full_name": pattern}, {"phone": pattern}, {"company_name": pattern},
-                                  {"product_inquired": pattern}, {"email": pattern}]}]
+                                  {"product_inquired": pattern}, {"email": pattern}, {"facebook_page_name": pattern},
+                                  {"facebook_form_name": pattern}, {"facebook_form_id": pattern},
+                                  {"custom_fields.facebook_form_id": pattern}]}]
     return query
 
 

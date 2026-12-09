@@ -496,6 +496,7 @@ async def save_page_forms(page_id: str, payload: FormSelectionRequest, ctx: Auth
             for fid in ids:
                 record = {key: catalog[fid][key] for key in ("id", "name", "status")}
                 prior = old.get(fid, {})
+                record["enabled_at"] = prior.get("enabled_at") or (current.form_enabled_at if fid in old else None) or now
                 if fid in supplied:
                     record["mapping"] = await meta_form_mapping.validate(tid, supplied[fid], catalog[fid]["questions"], ctx.has("leads_assign"))
                 elif prior.get("mapping"):
@@ -509,7 +510,7 @@ async def save_page_forms(page_id: str, payload: FormSelectionRequest, ctx: Auth
             values = {"form_mode": "selected", "selected_forms": selected,
                       "auto_reconcile": payload.auto_reconcile, "next_history_sync_at": now + timedelta(hours=6)}
             if changed:
-                values.update({"form_revision": uuid4().hex, "form_enabled_at": now})
+                values.update({"form_revision": uuid4().hex, "form_enabled_at": current.form_enabled_at or now})
             await meta_page_registry.pages().update_one({"_id": page_id, "tenant_id": tid,
                 "generation": current.generation, "state": "connected"}, {"$set": values})
             current = await meta_history.owned(tid, page_id)

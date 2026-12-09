@@ -1,4 +1,5 @@
 import { FacebookPageLabel } from '../components/FacebookPageLabel';
+import { LeadActionsMenu } from '../components/LeadActionsMenu';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lead, api, apiMessage, can, isApiError, CurrentUser, PipelineStage, TeamMember } from '../services/api';
 import { leadKey, onLeadStreamEvent } from '../utils/leadEvents';
@@ -13,7 +14,6 @@ import {
   Filter, 
   Phone, 
   Building2, 
-  Receipt,
   X,
   Calendar,
   Clock,
@@ -905,11 +905,10 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
                 <tr>
-                  <th className="p-3.5">Customer & Company</th>
-                  <th className="p-3.5">Phone & Email</th>
+                  <th className="p-3.5">Customer Details</th>
                   <th scope="col" className="p-3.5 whitespace-nowrap">Lead Details</th>
-                  <th className="p-3.5">Lead Source</th>
-                  <th className="p-3.5">Category (Hot/Cold)</th>
+                  <th className="p-3.5">Source</th>
+                  <th className="p-3.5">Category</th>
                   <th className="p-3.5">Assigned Staff</th>
                   <th className="p-3.5">Next Follow-up</th>
                   <th className="p-3.5">Status</th>
@@ -926,26 +925,24 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                       onClick={() => onLeadClick(l)}
                       className="hover:bg-slate-50/80 transition-colors cursor-pointer group"
                     >
-                      {/* Customer & Company */}
+                      {/* Customer Details: name, mobile, email, optional company. */}
                       <td className="p-3.5">
                         <div className="font-bold text-slate-900 group-hover:text-blue-600 transition-colors">
                           {l.full_name}
                         </div>
+                        {l.phone && (
+                          <div className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-slate-700">
+                            <Phone className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+                            <span>{l.phone}</span>
+                          </div>
+                        )}
+                        {l.email && <div className="mt-0.5 break-all text-[11px] text-slate-500">{l.email}</div>}
                         {l.company_name && (
-                          <div className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
-                            <Building2 className="h-3 w-3 text-slate-400" />
+                          <div className="mt-1 flex items-center gap-1 text-[10px] text-slate-500">
+                            <Building2 className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
                             <span>{l.company_name}</span>
                           </div>
                         )}
-                      </td>
-
-                      {/* Phone & Email */}
-                      <td className="p-3.5">
-                        <div className="font-semibold text-slate-800 flex items-center gap-1">
-                          <Phone className="h-3 w-3 text-slate-400" />
-                          <span>{l.phone}</span>
-                        </div>
-                        {l.email && <div className="text-[10px] text-slate-400 mt-0.5">{l.email}</div>}
                       </td>
 
                       {/* Read-only details, independent of the activity modal */}
@@ -1072,26 +1069,13 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({
                         </div>
                       </td>
 
-                      {/* Actions */}
-                      <td className="p-3.5 text-right space-x-1.5" onClick={(e) => e.stopPropagation()}>
-                        {canBill && !l.conversion_info?.is_converted && (
-                          <button
-                            onClick={() => onConvertToBill(l)}
-                            className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 transition-colors"
-                          >
-                            Convert to Bill
-                          </button>
-                        )}
-                        {canDelete && (
-                          <button
-                            onClick={() => setLeadToDelete(l)}
-                            aria-label={`Delete ${l.full_name}`}
-                            title="Delete lead (can be restored by an administrator)"
-                            className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors align-middle"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
+                      {/* Actions: one compact, permission-aware menu. */}
+                      <td className="p-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                        <LeadActionsMenu
+                          customerName={l.full_name}
+                          onConvert={canBill && !l.conversion_info?.is_converted ? () => onConvertToBill(l) : undefined}
+                          onDelete={canDelete ? () => setLeadToDelete(l) : undefined}
+                        />
                       </td>
                     </tr>
                   );
